@@ -35,19 +35,19 @@ export default function GeneralTab({ settings, saveSettingsPatch, capabilities }
         </Row>
         <Row
           icon={Pause}
-          label="Pause Screen Buddy"
-          hint="Temporarily pause all reminder timers and nudges"
+          label="Stay put"
+          hint="Keep the cat in place and prevent autonomous walking"
         >
           <Toggle
-            checked={Boolean(settings.paused)}
+            checked={Boolean(settings.stayPut ?? settings.paused)}
             onChange={(e) => handlePauseToggle(e.target.checked)}
-            ariaLabel="Pause Screen Buddy"
+            ariaLabel="Stay put"
           />
         </Row>
         <Row
           icon={RefreshCw}
           label="Check for updates automatically"
-          hint="Check GitHub releases when Settings opens"
+          hint="Check GitHub for new releases in the background"
         >
           <Toggle
             checked={settings.autoCheckUpdates !== false}

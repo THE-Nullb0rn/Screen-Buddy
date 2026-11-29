@@ -108,11 +108,19 @@ contextBridge.exposeInMainWorld('api', {
     sent: { ...ipcSendCounts },
   }),
 
-  // ── Pause / resume ────────────────────────────────────────────────────────
+  // ── Stay put / pause ─────────────────────────────────────────────────────
+
+  /** Get current stay put state */
+  getStayPut: () => safeInvoke('stay-put:get'),
+
+  /** Set stay put state */
+  setStayPut: (val) => safeSend('stay-put:set', val),
+
+  /** Toggle stay put state */
+  toggleStayPut: () => safeSend('stay-put:toggle'),
 
   /**
-   * Notify the main process of the current pause state.
-   * Updates the tray menu label to match.
+   * Notify the main process of the current pause state (backwards compatibility).
    * @param {boolean} paused
    */
   setPaused: (paused) => safeSend('pause:set', paused),
@@ -161,6 +169,8 @@ contextBridge.exposeInMainWorld('api', {
       'reminder:trigger',
       'settings:updated',
       'tray:pause-state',
+      'stay-put:changed',
+      'stay-put:bubble',
       'timer:start-pomodoro',
       'timer:start-stopwatch',
       'timer:stop',

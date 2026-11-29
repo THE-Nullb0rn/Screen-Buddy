@@ -7,9 +7,12 @@ const {
   getUpdateState,
   setUpdateState,
   buildRestartHint,
+  initUpdater,
+  notifyUpdaterSettingsChanged,
   cleanupUpdater,
   _setTestOverrides,
   _clearTestOverrides,
+  _getSchedulerTimersForTest,
 } = require('../src/main/updater')
 
 test.afterEach(() => {
@@ -336,4 +339,110 @@ test('TASK B: SCREEN_BUDDY_FAKE_LATEST honoured in unpackaged dev and ignored in
       delete process.env.SCREEN_BUDDY_DEBUG
     }
   }
+})
+
+test('autoCheckUpdates: OFF at startup means no check runs and no timers scheduled', (t) => {
+  t.mock.timers.enable()
+  let checkCalled = false
+  _setTestOverrides({
+    runCheckAttempt: async () => {
+      checkCalled = true
+      return 'up-to-date'
+    },
+  })
+
+  initUpdater({
+    getSettings: () => ({ autoCheckUpdates: false }),
+    broadcast: () => {},
+  })
+
+  const timers = _getSchedulerTimersForTest()
+  assert.equal(timers.initialCheckTimer, false, 'No initial check timer when autoCheckUpdates is OFF')
+  assert.equal(timers.periodicCheckTimer, false, 'No periodic check timer when autoCheckUpdates is OFF')
+
+  t.mock.timers.tick(60000)
+  assert.equal(checkCalled, false, 'No background check should have run')
+})
+
+test('autoCheckUpdates: turning OFF cancels pending timer immediately', (t) => {
+  t.mock.timers.enable()
+  let checkCalled = false
+  _setTestOverrides({
+    runCheckAttempt: async () => {
+      checkCalled = true
+      return 'up-to-date'
+    },
+  })
+
+  initUpdater({
+    getSettings: () => ({ autoCheckUpdates: true }),
+    broadcast: () => {},
+  })
+
+  let timers = _getSchedulerTimersForTest()
+  assert.equal(timers.initialCheckTimer, true, 'Initial check timer must be active after startup')
+
+  // Toggle OFF
+  notifyUpdaterSettingsChanged({ autoCheckUpdates: false })
+
+  timers = _getSchedulerTimersForTest()
+  assert.equal(timers.initialCheckTimer, false, 'Initial check timer must be cleared immediately')
+  assert.equal(timers.periodicCheckTimer, false, 'Periodic check timer must be cleared immediately')
+
+  t.mock.timers.tick(60000)
+  assert.equal(checkCalled, false, 'No check runs after cancelling')
+})
+
+test('autoCheckUpdates: turning ON resumes schedule (starts startup check delay)', (t) => {
+  t.mock.timers.enable()
+  let checkCount = 0
+  _setTestOverrides({
+    initialCheckDelayMs: 1000,
+    periodicCheckDelayMs: 5000,
+    runCheckAttempt: async () => {
+      checkCount++
+      return 'up-to-date'
+    },
+  })
+
+  let currentSettings = { autoCheckUpdates: false }
+  initUpdater({
+    getSettings: () => currentSettings,
+    broadcast: () => {},
+  })
+
+  assert.equal(_getSchedulerTimersForTest().initialCheckTimer, false)
+
+  // Toggle ON
+  currentSettings = { autoCheckUpdates: true }
+  notifyUpdaterSettingsChanged(currentSettings)
+
+  assert.equal(_getSchedulerTimersForTest().initialCheckTimer, true, 'Turning ON must schedule initial check')
+
+  t.mock.timers.tick(1000)
+  assert.equal(checkCount, 1, 'Initial check must run after startup delay')
+})
+
+test('autoCheckUpdates: manual check always works while autoCheckUpdates is OFF', async () => {
+  let checkCalled = false
+  _setTestOverrides({
+    runCheckAttempt: async () => {
+      checkCalled = true
+      setUpdateState({
+        status: 'up-to-date',
+        version: '0.1.1',
+        reason: null,
+      })
+      return 'up-to-date'
+    },
+  })
+
+  initUpdater({
+    getSettings: () => ({ autoCheckUpdates: false }),
+    broadcast: () => {},
+  })
+
+  const state = await checkForUpdates({ manual: true, source: 'manual' })
+  assert.equal(checkCalled, true, 'Manual check must execute even if autoCheckUpdates is OFF')
+  assert.equal(state.status, 'up-to-date')
 })

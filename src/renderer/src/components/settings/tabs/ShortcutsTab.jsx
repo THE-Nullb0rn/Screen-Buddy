@@ -53,7 +53,7 @@ export default function ShortcutsTab({ settings }) {
     },
     {
       id: 'pause',
-      label: 'Toggle pause',
+      label: 'Stay put',
       code: 'bind = CTRL ALT, P, exec, sh -c \'date +%s%N > "$XDG_RUNTIME_DIR/screen-buddy-toggle"\'',
     },
     {
@@ -74,8 +74,8 @@ export default function ShortcutsTab({ settings }) {
     {
       settingKey: 'shortcutTogglePause',
       icon: Pause,
-      label: 'Toggle pause',
-      hint: 'Temporarily pause or resume reminder timers',
+      label: 'Stay put',
+      hint: 'Keep the cat in place and prevent autonomous walking',
       accel: settings?.shortcutTogglePause || 'Ctrl+Alt+P',
     },
     {

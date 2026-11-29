@@ -93,7 +93,7 @@ export default function AdvancedTab({
         <Row
           icon={RefreshCw}
           label="Check for updates automatically"
-          hint="Check automatically after startup and every 6 hours"
+          hint="Check GitHub for new releases in the background"
         >
           <Toggle
             checked={settings.autoCheckUpdates !== false}

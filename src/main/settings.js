@@ -211,9 +211,6 @@ const DEFAULT_SETTINGS = {
   /** How often reminders fire, in minutes */
   intervalMinutes: 20,
 
-  /** Whether reminders are globally paused */
-  paused: false,
-
   /** Last settled top-left position of the 350×350 mascot window. */
   mascotPosition: {
     x: 0,
@@ -354,7 +351,7 @@ function loadSettings() {
 
     let needsSave = false
 
-    // Remove legacy notification daemon keys (Screen Buddy no longer acts as an OS daemon)
+    // Remove legacy notification daemon keys and persisted pause/stayPut flags
     if (saved && typeof saved === 'object') {
       if ('notificationMode' in saved) {
         delete saved.notificationMode
@@ -366,6 +363,14 @@ function loadSettings() {
       }
       if ('allowCustomCss' in saved) {
         delete saved.allowCustomCss
+        needsSave = true
+      }
+      if ('paused' in saved) {
+        delete saved.paused
+        needsSave = true
+      }
+      if ('stayPut' in saved) {
+        delete saved.stayPut
         needsSave = true
       }
     }
@@ -508,7 +513,10 @@ function loadSettings() {
 function saveSettings(settings) {
   try {
     fs.mkdirSync(SETTINGS_DIR, { recursive: true })
-    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2), 'utf-8')
+    const toSave = { ...settings }
+    delete toSave.paused
+    delete toSave.stayPut
+    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(toSave, null, 2), 'utf-8')
   } catch (err) {
     console.error('[settings] Failed to save settings:', err)
   }
@@ -558,6 +566,10 @@ function validateSettingsUpdate(patch) {
       }
 
       case 'paused':
+      case 'stayPut': {
+        break
+      }
+
       case 'autostart':
       case 'notificationsEnabled':
       case 'systemTypingDetection':

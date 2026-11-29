@@ -42,10 +42,14 @@ Prebuilt installers and packages are available on the [GitHub Releases](https://
 - **Linux on Hyprland**:
   - Full feature set: pinned transparent overlay, follower speech bubbles, z-order management (`hyprctl`), and workspace/fullscreen tracking via Hyprland's IPC socket2.
   - Compositor shortcuts via control files under `$XDG_RUNTIME_DIR` (`/run/user/<uid>/`):
-    - `screen-buddy-toggle`: toggle pause state
+    - `screen-buddy-toggle`: toggle Stay put state (keeps the cat in place and prevents autonomous walking)
     - `screen-buddy-chat`: open AI chat input
     - `screen-buddy-call`: summon the companion to cursor
   - External dependencies: requires `input` group membership to read `/dev/input/event*` devices for typing detection, and `playerctl` for MPRIS media playback monitoring.
+  - *Tip for bare Hyprland setups*: If "Start with system" does not start the app on a bare Hyprland setup (where an XDG autostart daemon like `dex` or systemd user units are not running), add an `exec-once` line in your `hyprland.conf`:
+    ```hyprlang
+    exec-once = /path/to/Screen-Buddy
+    ```
 - **Linux on other Wayland compositors (GNOME, KDE) and X11**:
   - Features depending on Hyprland IPC (`hyprctl`, socket2 events) — such as compositor-level window pinning, z-order locking, and fullscreen detection — or the `/run/user/<uid>/` control files are limited or unavailable.
   - Non-Hyprland Linux desktop environments are currently **untested**.
@@ -109,7 +113,7 @@ windowrulev2 = noinitialfocus, title:^(screen-buddy-bubbles)$
 
 > **Note on Focus**: We intentionally do *not* use the `nofocus` window rule here. While a true "click-through" overlay usually shouldn't steal focus, Screen-Buddy requires focus to allow you to drag the cat or click buttons on the reminder cards. The tradeoff is that when you click the cat, your active window will temporarily lose focus. When you're just working and not interacting with the cat, clicks pass right through to your desktop.
 
-### Global pause hotkey on Hyprland
+### Global Stay put hotkey on Hyprland
 
 Screen-Buddy attempts to register `Ctrl+Alt+P` through Electron's Wayland portal
 integration. Some Electron/portal/Hyprland combinations decline the request or
@@ -121,7 +125,7 @@ Add this bind to `hyprland.conf` for a reliable global hotkey regardless of
 Electron portal support:
 
 ```hyprlang
-# Ctrl+Alt+P toggles Screen-Buddy's manual pause state.
+# Ctrl+Alt+P toggles Screen-Buddy's Stay put state.
 bind = CTRL ALT, P, exec, sh -c 'date +%s%N > "$XDG_RUNTIME_DIR/screen-buddy-toggle"'
 ```
 
@@ -167,8 +171,8 @@ You can open the settings window in several ways:
 On Hyprland, Screen-Buddy listens to the compositor's `.socket2.sock` events and
 rechecks `hyprctl activewindow -j` when a fullscreen/focus event occurs. The cat
 hides and pauses while the active non-Screen-Buddy window is fullscreen, then
-returns when fullscreen ends. A manual pause remains paused after fullscreen is
-left; the two reasons are intentionally independent.
+returns when fullscreen ends. If Stay put was active, the cat remains in place after
+fullscreen is left; the two reasons are intentionally independent.
 
 ## Desktop Notification Daemon
 

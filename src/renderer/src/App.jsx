@@ -46,6 +46,8 @@ export default function App() {
 
   // Whether reminders/timers are paused
   const [paused, setPaused] = useState(false)
+  // Stay put mode (runtime-only, stops autonomous walking)
+  const [stayPut, setStayPut] = useState(false)
 
   // ── Chat state ─────────────────────────────────────────────────────────────
   const [chatState, setChatState] = useState('idle') // 'idle' | 'input' | 'waiting' | 'reply'
@@ -292,6 +294,21 @@ export default function App() {
     }, 4000)
   }, [dismissRemark])
 
+  const triggerIndicatorRemark = useCallback((text) => {
+    if (!text) return
+    if (remarkDismissTimerRef.current) clearTimeout(remarkDismissTimerRef.current)
+    if (remarkExitTimerRef.current) clearTimeout(remarkExitTimerRef.current)
+
+    setRemarkText(text)
+    setRemarkVisible(true)
+    setRemarkExiting(false)
+
+    // Stay put indicator auto-hides after ~3 seconds
+    remarkDismissTimerRef.current = setTimeout(() => {
+      dismissRemark()
+    }, 3000)
+  }, [dismissRemark])
+
   useEffect(() => {
     return () => {
       if (hungerExitTimerRef.current) clearTimeout(hungerExitTimerRef.current)
@@ -471,6 +488,14 @@ export default function App() {
       setPaused(isPaused)
     })
 
+    const offStayPut = window.api.on('stay-put:changed', (isSp) => {
+      setStayPut(Boolean(isSp))
+    })
+
+    const offStayPutBubble = window.api.on('stay-put:bubble', (msg) => {
+      triggerIndicatorRemark(msg)
+    })
+
     return () => {
       offTest()
       offTrigger()
@@ -479,8 +504,10 @@ export default function App() {
       offStopTimer()
       offTestPomodoro()
       offPause()
+      offStayPut?.()
+      offStayPutBubble?.()
     }
-  }, [triggerReminder, startPomodoro, startStopwatch, stopTimer])
+  }, [triggerReminder, startPomodoro, startStopwatch, stopTimer, triggerIndicatorRemark])
 
   // ── IPC: power monitor events ─────────────────────────────────────────────
   useEffect(() => {
@@ -568,9 +595,9 @@ export default function App() {
       masterCardsEnabled &&
       (showHunger || hungerExiting)
     )
+    const isStayPutRemark = remarkText === "I'll stay here" || remarkText === "Free to roam"
     const effectiveShowRemark = Boolean(
-      masterCardsEnabled &&
-      settings?.catRemarks !== false &&
+      ((masterCardsEnabled && settings?.catRemarks !== false) || isStayPutRemark) &&
       (remarkVisible || remarkExiting) &&
       remarkText
     )
@@ -1037,6 +1064,7 @@ export default function App() {
         catAnimationSpeed={settings.catAnimationSpeed}
         mouseReaction={settings.mouseReaction}
         eyeTracking={Boolean(settings.eyeTracking)}
+        stayPut={stayPut}
         paused={paused}
         animationFps={settings.animationFps}
         reduceResourceUsage={settings.reduceResourceUsage}

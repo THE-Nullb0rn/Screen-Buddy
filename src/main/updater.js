@@ -1214,7 +1214,9 @@ function scheduleNextPeriodicCheck() {
   if (settings?.autoCheckUpdates === false) return
 
   const backoffMultiplier = consecutiveFailures > 0 ? Math.pow(2, Math.min(consecutiveFailures - 1, 2)) : 1
-  const delayMs = Math.min(CHECK_INTERVAL_MS * backoffMultiplier, MAX_BACKOFF_MS)
+  const delayMs = _testOverrides.periodicCheckDelayMs !== undefined
+    ? _testOverrides.periodicCheckDelayMs
+    : Math.min(CHECK_INTERVAL_MS * backoffMultiplier, MAX_BACKOFF_MS)
 
   periodicCheckTimer = setTimeout(async () => {
     periodicCheckTimer = null
@@ -1230,6 +1232,32 @@ function scheduleNextPeriodicCheck() {
   if (periodicCheckTimer.unref) periodicCheckTimer.unref()
 }
 
+function scheduleStartupCheck() {
+  if (initialCheckTimer) {
+    clearTimeout(initialCheckTimer)
+    initialCheckTimer = null
+  }
+  const settings = typeof settingsGetter === 'function' ? settingsGetter() : null
+  if (settings?.autoCheckUpdates === false) return
+
+  const delayMs = _testOverrides.initialCheckDelayMs !== undefined
+    ? _testOverrides.initialCheckDelayMs
+    : INITIAL_CHECK_DELAY_MS
+
+  initialCheckTimer = setTimeout(async () => {
+    initialCheckTimer = null
+    const latestSettings = typeof settingsGetter === 'function' ? settingsGetter() : null
+    if (latestSettings?.autoCheckUpdates !== false) {
+      const cur = ensureInitializedState()
+      if (cur.status !== 'downloading' && cur.status !== 'ready' && cur.status !== 'checking') {
+        await checkForUpdates({ manual: false, source: 'startup' })
+      }
+    }
+    scheduleNextPeriodicCheck()
+  }, delayMs)
+  if (initialCheckTimer.unref) initialCheckTimer.unref()
+}
+
 /**
  * Initialize background update scheduler (30s startup check, then every 6h).
  * @param {{ getSettings: () => any, broadcast: (state: any) => void, onCheckPersisted?: (ts: number) => void }} opts
@@ -1243,18 +1271,7 @@ function initUpdater({ getSettings, broadcast, onCheckPersisted }) {
 
   const settings = typeof settingsGetter === 'function' ? settingsGetter() : null
   if (settings?.autoCheckUpdates !== false) {
-    initialCheckTimer = setTimeout(async () => {
-      initialCheckTimer = null
-      const latestSettings = typeof settingsGetter === 'function' ? settingsGetter() : null
-      if (latestSettings?.autoCheckUpdates !== false) {
-        const cur = ensureInitializedState()
-        if (cur.status !== 'downloading' && cur.status !== 'ready' && cur.status !== 'checking') {
-          await checkForUpdates({ manual: false, source: 'startup' })
-        }
-      }
-      scheduleNextPeriodicCheck()
-    }, INITIAL_CHECK_DELAY_MS)
-    if (initialCheckTimer.unref) initialCheckTimer.unref()
+    scheduleStartupCheck()
   }
 }
 
@@ -1264,7 +1281,7 @@ function notifyUpdaterSettingsChanged(settings) {
     return
   }
   if (!initialCheckTimer && !periodicCheckTimer) {
-    scheduleNextPeriodicCheck()
+    scheduleStartupCheck()
   }
 }
 
@@ -1308,6 +1325,13 @@ function cleanupUpdater() {
   stateBroadcastFn = null
 }
 
+function _getSchedulerTimersForTest() {
+  return {
+    initialCheckTimer: Boolean(initialCheckTimer),
+    periodicCheckTimer: Boolean(periodicCheckTimer),
+  }
+}
+
 module.exports = {
   checkForUpdates,
   downloadUpdate,
@@ -1325,4 +1349,5 @@ module.exports = {
   buildRestartHint,
   _setTestOverrides,
   _clearTestOverrides,
+  _getSchedulerTimersForTest,
 }

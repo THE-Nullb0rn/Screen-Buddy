@@ -318,6 +318,7 @@ export default function Mascot({
   mouseReaction = false,
   eyeTracking = false,
   paused = false,
+  stayPut = false,
   reminderCatAnimation = true,
   animationFps = 60,
   reduceResourceUsage = false,
@@ -377,6 +378,10 @@ export default function Mascot({
   const fallRafRef = useRef(null)
   const fallVelocityRef = useRef(0)
   const [roamEpoch, setRoamEpoch] = useState(0)
+  const stayPutRef = useRef(stayPut)
+  stayPutRef.current = stayPut
+  const catAnimationSpeedRef = useRef(catAnimationSpeed)
+  catAnimationSpeedRef.current = catAnimationSpeed
   
   // Hover state for petting and mood indicator
   const [isHoveringHead, setIsHoveringHead] = useState(false)
@@ -851,7 +856,11 @@ export default function Mascot({
       chaseRafRef.current = null
     }
     if (callWalkTimeoutRef.current) {
-      clearTimeout(callWalkTimeoutRef.current)
+      if (typeof callWalkTimeoutRef.current === 'function') {
+        callWalkTimeoutRef.current()
+      } else {
+        clearTimeout(callWalkTimeoutRef.current)
+      }
       callWalkTimeoutRef.current = null
     }
     chaseFlippedRef.current = null
@@ -1053,6 +1062,7 @@ export default function Mascot({
 
   // ── Helper: start an idle behavior pose for a duration, then return to idle ──
   const startIdleBehavior = useCallback((behaviorPose, durationMs) => {
+    if (activeCallIdRef.current != null || walkTweenRef.current?.kind === 'call') return
     cancelIdleAndOneShot()
     poseRef.current = behaviorPose
     setPose(behaviorPose)
@@ -1203,6 +1213,14 @@ export default function Mascot({
   }) => {
     if (token && chainTokenRef.current !== token) return
     if (gen && gen !== roamGenRef.current) return
+    if (stayPutRef.current) {
+      onAbort?.('stay put')
+      return
+    }
+    if (activeCallIdRef.current != null || walkTweenRef.current?.kind === 'call') {
+      onAbort?.('call walk active')
+      return
+    }
 
     const geom = displayGeometryRef.current
     if (!geom) {
@@ -1289,8 +1307,11 @@ export default function Mascot({
         : [WALK_SPEED_MIN_PX_S, WALK_SPEED_MAX_PX_S]
     )
 
+    const speedFactor = typeof catAnimationSpeedRef.current === 'number'
+      ? catAnimationSpeedRef.current
+      : (SPEED_FACTORS[catAnimationSpeedRef.current] || 1.0)
     const speedMult = getMovementSpeedMultiplier(statsRef.current?.energy ?? 100, new Date())
-    const nominalSpeed = randBetween(effectiveSpeedRange[0], effectiveSpeedRange[1]) * speedMult
+    const nominalSpeed = randBetween(effectiveSpeedRange[0], effectiveSpeedRange[1]) * speedMult * speedFactor
 
     const duration = (realDist / nominalSpeed) * 1000
     const groundSpeed = realDist / (duration / 1000)
@@ -1466,6 +1487,10 @@ export default function Mascot({
   executeChainMoveRef.current = executeChainMove
 
   const startLifeChain = useCallback((chainId, isDebugOverride = false, forcedActionX = null) => {
+    if (activeCallIdRef.current != null || walkTweenRef.current?.kind === 'call') {
+      if (isDebugRef.current) console.log(`[life] chain ${chainId} abort call walk active`)
+      return false
+    }
     if (isChainActiveRef.current) {
       if (isDebugRef.current) console.log(`[life] chain ${chainId} abort active chain already running`)
       return false
@@ -2724,6 +2749,13 @@ export default function Mascot({
 
     const walkOnce = () => {
       if (gen !== roamGenRef.current) return
+      if (stayPutRef.current) {
+        if (isDebugRef.current) {
+          console.log('[Mascot] Roam outcome: blocked by guard (stay put), next attempt in 5000ms')
+        }
+        later(walkOnce, 5000)
+        return
+      }
       if (roamBlockedRef.current) {
         if (isDebugRef.current) {
           console.log('[Mascot] Roam outcome: blocked by guard (roam blocked), next attempt in 2000ms')
@@ -2760,11 +2792,23 @@ export default function Mascot({
         }
         return
       }
+      if (
+        activeCallIdRef.current != null ||
+        walkTweenRef.current ||
+        poseRef.current.startsWith('walk') ||
+        poseRef.current.startsWith('run')
+      ) {
+        if (isDebugRef.current) {
+          console.log('[Mascot] Roam outcome: blocked by guard (movement or call active), next attempt in 3000ms')
+        }
+        later(walkOnce, 3000)
+        return
+      }
       // Don't interrupt active idle behaviors or one-shots, or active life chains
       if (
         isChainActiveRef.current ||
         oneShotPoseRef.current ||
-        (poseRef.current !== 'idle' && !poseRef.current.startsWith('walk'))
+        poseRef.current !== 'idle'
       ) {
         const reason = isChainActiveRef.current ? 'active chain' : oneShotPoseRef.current ? `oneShot ${oneShotPoseRef.current}` : `pose ${poseRef.current}`
         const retryDelay = isChainActiveRef.current ? randBetween(4000, 6000) : randBetween(3000, 5000)
@@ -3398,6 +3442,9 @@ export default function Mascot({
   const activeChaseCheckRef = useRef(false)
   const isChaseEligible = useCallback(() => {
     return Boolean(
+      !stayPutRef.current &&
+      activeCallIdRef.current == null &&
+      walkTweenRef.current?.kind !== 'call' &&
       mouseReaction &&
       !reduceResourceUsage &&
       !paused &&
@@ -3457,45 +3504,82 @@ export default function Mascot({
     }
   }, [mouseReaction, reduceResourceUsage, paused, eyeTracking, processChaseCursorOffset])
 
+  const beginSmoothWalkStop = useCallback((reason = 'stop') => {
+    activeCallIdRef.current = null
+    window.api?.notifyCallWalkState?.(null)
+    if (callWalkTimeoutRef.current) {
+      if (typeof callWalkTimeoutRef.current === 'function') {
+        callWalkTimeoutRef.current()
+      } else {
+        clearTimeout(callWalkTimeoutRef.current)
+      }
+      callWalkTimeoutRef.current = null
+    }
+    const tween = walkTweenRef.current
+    if (tween && !tween.arrivedPendingPose && !tween.cancelling) {
+      const stopNow = performance.now()
+      const elapsed = Math.max(0, stopNow - tween.startTime)
+      const { fraction, speedPxPerSec } = evalTrapezoidTween(elapsed, tween.duration, tween.dist)
+      const curX = tween.startX + (tween.targetX - tween.startX) * fraction
+      const remMs = Math.max(0, tween.duration - elapsed)
+      const stopDur = Math.min(WALK_END_EASE_MS, Math.max(60, Math.round(remMs)))
+      const slideDist = 0.5 * speedPxPerSec * (stopDur / 1000)
+      const remDist = Math.abs(tween.targetX - curX)
+      const clampedSlide = Math.min(remDist, slideDist)
+      const dirSign = tween.targetX >= tween.startX ? 1 : -1
+      const geom = displayGeometryRef.current
+      const minX = geom ? (geom.minCatX ?? geom.minX ?? NORMAL_CAT_CX) : NORMAL_CAT_CX
+      const maxX = geom ? (geom.maxCatX ?? geom.maxX ?? Math.max(minX, curX)) : Math.max(minX, curX)
+      const stopTargetX = clamp(curX + dirSign * clampedSlide, minX, maxX)
+
+      tween.cancelling = true
+      tween.cancelled = true
+      tween.cancelReason = reason
+      tween.cancelStartNow = stopNow
+      tween.cancelStartX = curX
+      tween.cancelTargetX = stopTargetX
+      tween.cancelDuration = stopDur
+      tween.duration = Math.max(1, Math.round(elapsed + stopDur))
+      return true
+    }
+    return false
+  }, [])
+
+  // ── Stay Put Watcher ──────────────────────────────────────────────────────
+  useEffect(() => {
+    stayPutRef.current = stayPut
+    if (stayPut) {
+      if (walkTweenRef.current && !walkTweenRef.current.cancelling) {
+        beginSmoothWalkStop('stay_put')
+      }
+    } else {
+      setRoamEpoch((e) => e + 1)
+    }
+  }, [stayPut, beginSmoothWalkStop])
+
   // ── Part 4: Call Cat Listener ─────────────────────────────────────────────
   useEffect(() => {
-    const beginSmoothCallStop = () => {
-      activeCallIdRef.current = null
-      window.api?.notifyCallWalkState?.(null)
+    const beginSmoothCallStop = () => beginSmoothWalkStop('call_cancel')
+
+    const clearCallWalkTimer = () => {
       if (callWalkTimeoutRef.current) {
-        clearTimeout(callWalkTimeoutRef.current)
+        if (typeof callWalkTimeoutRef.current === 'function') {
+          callWalkTimeoutRef.current()
+        } else {
+          clearTimeout(callWalkTimeoutRef.current)
+        }
         callWalkTimeoutRef.current = null
       }
-      const tween = walkTweenRef.current
-      if (tween && tween.kind === 'call' && !tween.arrivedPendingPose && !tween.cancelling) {
-        const stopNow = performance.now()
-        const elapsed = Math.max(0, stopNow - tween.startTime)
-        const { fraction, speedPxPerSec } = evalTrapezoidTween(elapsed, tween.duration, tween.dist)
-        const curX = tween.startX + (tween.targetX - tween.startX) * fraction
-        const remMs = Math.max(0, tween.duration - elapsed)
-        const stopDur = Math.min(WALK_END_EASE_MS, Math.max(60, Math.round(remMs)))
-        const slideDist = 0.5 * speedPxPerSec * (stopDur / 1000)
-        const remDist = Math.abs(tween.targetX - curX)
-        const clampedSlide = Math.min(remDist, slideDist)
-        const dirSign = tween.targetX >= tween.startX ? 1 : -1
-        const geom = displayGeometryRef.current
-        const minX = geom ? (geom.minCatX ?? geom.minX ?? NORMAL_CAT_CX) : NORMAL_CAT_CX
-        const maxX = geom ? (geom.maxCatX ?? geom.maxX ?? Math.max(minX, curX)) : Math.max(minX, curX)
-        const stopTargetX = clamp(curX + dirSign * clampedSlide, minX, maxX)
-
-        tween.cancelling = true
-        tween.cancelled = true
-        tween.cancelStartNow = stopNow
-        tween.cancelStartX = curX
-        tween.cancelTargetX = stopTargetX
-        tween.cancelDuration = stopDur
-        tween.duration = Math.max(1, Math.round(elapsed + stopDur))
-        return true
-      }
-      return false
     }
 
     const unsub = window.api?.on?.('mascot:call', (payload) => {
+      if (stayPutRef.current) {
+        console.log('[call] ignored: stay put')
+        activeCallIdRef.current = null
+        window.api?.notifyCallWalkState?.(null)
+        return
+      }
+      setIsHoveringHead(false)
       moodHandleShortcutCall()
       const callId = payload?.callId ?? null
       // Ignore if dragging, eating/drinking, or in reminder / chat
@@ -3512,6 +3596,21 @@ export default function Mascot({
         window.api?.notifyCallWalkState?.(null)
         return
       }
+
+      // Preempt any active movement / roam / life chains cleanly
+      roamGenRef.current += 1
+      if (roamTimeoutRef.current) {
+        clearTimeout(roamTimeoutRef.current)
+        roamTimeoutRef.current = null
+      }
+      cancelActiveLifeChainRef.current?.('call_cat')
+      if (walkTweenRef.current && walkTweenRef.current.kind !== 'call') {
+        walkTweenRef.current = null
+      }
+      clearCallWalkTimer()
+      wakingUpRef.current = false
+      wakeTargetPoseRef.current = null
+      wakeCallbackRef.current = null
 
       activeCallIdRef.current = callId
 
@@ -3564,16 +3663,16 @@ export default function Mascot({
         return
       }
 
-      if (callWalkTimeoutRef.current) {
-        clearTimeout(callWalkTimeoutRef.current)
-        callWalkTimeoutRef.current = null
-      }
+      clearCallWalkTimer()
       walkTweenRef.current = null
 
       const dir = targetX < posRef.current.x ? 'left' : 'right'
       facingRef.current = dir
+      const speedFactor = typeof catAnimationSpeedRef.current === 'number'
+        ? catAnimationSpeedRef.current
+        : (SPEED_FACTORS[catAnimationSpeedRef.current] || 1.0)
       const speedMult = getMovementSpeedMultiplier(statsRef.current?.energy ?? 100, new Date())
-      const nominalSpeed = WALK_SPEED_MAX_PX_S * speedMult
+      const nominalSpeed = WALK_SPEED_MAX_PX_S * speedMult * speedFactor
       const duration = Math.max(400, (dist / Math.max(1, nominalSpeed)) * 1000)
       const stridePxPerCycle = Math.max(1, getStrideForAnimRef.current?.('walk') ?? WALK_PX_PER_CYCLE)
       const baseFps = 12
@@ -3616,10 +3715,7 @@ export default function Mascot({
               activeCallIdRef.current = null
               window.api?.notifyCallWalkState?.(null)
             }
-            if (callWalkTimeoutRef.current) {
-              clearTimeout(callWalkTimeoutRef.current)
-              callWalkTimeoutRef.current = null
-            }
+            clearCallWalkTimer()
             liveWalkSpeedRef.current = 1
             setWalkMs(0)
             setWalkSpeedRate(1)
@@ -3653,12 +3749,9 @@ export default function Mascot({
     return () => {
       unsub?.()
       unsubCancel?.()
-      if (callWalkTimeoutRef.current) {
-        clearTimeout(callWalkTimeoutRef.current)
-        callWalkTimeoutRef.current = null
-      }
+      clearCallWalkTimer()
     }
-  }, [isReminder, chatState, cancelIdleAndOneShot, playOneShot, onCallMeow, moodHandleShortcutCall])
+  }, [isReminder, chatState, cancelIdleAndOneShot, playOneShot, onCallMeow, moodHandleShortcutCall, beginSmoothWalkStop])
 
   // ── Part 5: Launch Greeting ───────────────────────────────────────────────
   useEffect(() => {
@@ -3802,7 +3895,11 @@ export default function Mascot({
       window.api?.notifyCallWalkState?.(null)
     }
     if (callWalkTimeoutRef.current) {
-      clearTimeout(callWalkTimeoutRef.current)
+      if (typeof callWalkTimeoutRef.current === 'function') {
+        callWalkTimeoutRef.current()
+      } else {
+        clearTimeout(callWalkTimeoutRef.current)
+      }
       callWalkTimeoutRef.current = null
     }
     walkTweenRef.current = null
@@ -4738,6 +4835,19 @@ export default function Mascot({
       },
     }
 
+    window.__sbGetPos = () => ({
+      x: posRef.current.x,
+      y: posRef.current.y,
+      pose: poseRef.current,
+      tween: walkTweenRef.current ? { ...walkTweenRef.current } : null,
+    })
+
+    window.__sbSetPos = (newX, newY) => {
+      posRef.current = { x: newX, y: typeof newY === 'number' ? newY : posRef.current.y }
+      setX(newX)
+      if (typeof newY === 'number') setY(newY)
+    }
+
     return () => {
       if (perfIntervalRef.current) {
         clearInterval(perfIntervalRef.current)
@@ -4745,6 +4855,12 @@ export default function Mascot({
       }
       if (typeof window !== 'undefined' && window.__sbLife) {
         delete window.__sbLife
+      }
+      if (typeof window !== 'undefined' && window.__sbGetPos) {
+        delete window.__sbGetPos
+      }
+      if (typeof window !== 'undefined' && window.__sbSetPos) {
+        delete window.__sbSetPos
       }
     }
   }, [isDebug])
@@ -4766,7 +4882,18 @@ export default function Mascot({
   }
   const isCareAction = currentPose === 'eat' || currentPose === 'drink' || isCareActionRef.current
   const isReactionAction = currentPose === 'sad' || currentPose === 'annoyed' || isReactionActiveRef.current
-  if (isHoveringHead && !dragging && !isReminder && !pomodoroCelebrating && pose !== 'sleep' && !isCareAction && !isReactionAction) {
+  if (
+    isHoveringHead &&
+    !dragging &&
+    !isReminder &&
+    !pomodoroCelebrating &&
+    pose !== 'sleep' &&
+    !pose.startsWith('walk') &&
+    !pose.startsWith('run') &&
+    !walkTweenRef.current &&
+    !isCareAction &&
+    !isReactionAction
+  ) {
     currentPose = 'purr'
   }
 

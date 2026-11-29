@@ -182,9 +182,9 @@ let stopEyeTrackingPolling = null
 let startEyeTrackingPolling = null
 let eyeTrackingTimer = null
 let updateIdlePollTimer = null
-// Manual pause is intentionally not persisted. Fullscreen pause is a separate
-// transient reason, so leaving fullscreen never overrides a manual pause.
-let isPaused = false
+// Stay put is runtime-only and starts OFF (false) on every launch.
+// Fullscreen auto-pause is separate and transient.
+let isStayPut = false
 let autoPausedForFullscreen = false
 let hyprlandEventSocket = null
 let hyprlandEventReconnectTimer = null
@@ -1187,44 +1187,50 @@ function triggerRaiseSequence(label) {
 }
 
 function effectivePauseState() {
-  return isPaused || autoPausedForFullscreen
+  if (process.env.SCREEN_BUDDY_IGNORE_FULLSCREEN === '1') return false
+  return autoPausedForFullscreen
 }
 
-function broadcastPauseState(source) {
-  const paused = effectivePauseState()
-  if (paused) {
+function broadcastFullscreenPauseState(source) {
+  if (autoPausedForFullscreen) {
     stopCallCursorWatch()
-  }
-  mainWindow?.webContents.send('tray:pause-state', paused)
-  notificationsManager?.setPaused(paused)
-  typingDetector?.setPaused(paused)
-
-  if (paused) {
-    park(autoPausedForFullscreen ? 'fullscreen' : 'manual')
+    park('fullscreen')
   } else {
     unpark('resume')
   }
+  mainWindow?.webContents.send('fullscreen:pause-state', autoPausedForFullscreen)
+  console.log(`[main] Fullscreen auto-pause updated by ${source}: ${autoPausedForFullscreen}`)
+}
+
+function setStayPut(val, source) {
+  const next = Boolean(val)
+  if (isStayPut === next) return
+  isStayPut = next
+  console.log(`[main] Stay put updated by ${source}: ${isStayPut}`)
+
+  if (isStayPut) {
+    stopCallCursorWatch()
+  }
+
+  mainWindow?.webContents.send('stay-put:changed', isStayPut)
+  mainWindow?.webContents.send('tray:pause-state', isStayPut)
+
+  const bubbleText = isStayPut ? "I'll stay here" : "Free to roam"
+  mainWindow?.webContents.send('stay-put:bubble', bubbleText)
 
   buildTrayMenu()
-  console.log(`[main] Pause state updated by ${source}: manual=${isPaused} fullscreen=${autoPausedForFullscreen} effective=${paused}`)
 }
 
-function setManualPaused(paused, source) {
-  const next = Boolean(paused)
-  if (isPaused === next) return
-  isPaused = next
-  broadcastPauseState(source)
-}
-
-function toggleManualPause(source) {
-  setManualPaused(!isPaused, source)
+function toggleStayPut(source) {
+  setStayPut(!isStayPut, source)
 }
 
 function setFullscreenAutoPause(paused, source) {
+  if (process.env.SCREEN_BUDDY_IGNORE_FULLSCREEN === '1') return
   const next = Boolean(paused)
   if (autoPausedForFullscreen === next) return
   autoPausedForFullscreen = next
-  broadcastPauseState(source)
+  broadcastFullscreenPauseState(source)
 }
 
 function getPlatformCapabilities() {
@@ -1251,7 +1257,7 @@ function registerGlobalPauseShortcut() {
   // still decline it, so the documented control-file bind remains available.
   const registered = globalShortcut.register(HOTKEY_ACCELERATOR, () => {
     console.log(`[main] globalShortcut callback fired for ${HOTKEY_ACCELERATOR}`)
-    toggleManualPause('globalShortcut')
+    toggleStayPut('globalShortcut')
   })
   const isRegistered = globalShortcut.isRegistered(HOTKEY_ACCELERATOR)
   console.log(`[main] globalShortcut.register(${HOTKEY_ACCELERATOR}) => ${registered}; isRegistered => ${isRegistered}`)
@@ -1266,8 +1272,8 @@ function installHyprlandHotkeyFallback() {
     fs.writeFileSync(HOTKEY_CONTROL_FILE, '', { mode: 0o600 })
     fs.watchFile(HOTKEY_CONTROL_FILE, { interval: 250 }, (current, previous) => {
       if (current.mtimeMs === previous.mtimeMs) return
-      console.log('[main] Hyprland hotkey control file changed; toggling manual pause')
-      toggleManualPause('Hyprland control file')
+      console.log('[main] Hyprland hotkey control file changed; toggling stay put')
+      toggleStayPut('Hyprland control file')
     })
     console.log(`[main] Hyprland hotkey fallback ready; control file: ${HOTKEY_CONTROL_FILE}`)
   } catch (err) {
@@ -1433,8 +1439,12 @@ function startCallCursorWatch(callId, anchorX, anchorY) {
 }
 
 async function triggerCallCat() {
-  if (effectivePauseState()) {
-    console.log('[main] Call cat ignored — app is paused')
+  if (isStayPut) {
+    console.log('[call] ignored: stay put')
+    return
+  }
+  if (autoPausedForFullscreen && process.env.SCREEN_BUDDY_IGNORE_FULLSCREEN !== '1') {
+    console.log('[call] ignored — fullscreen active')
     return
   }
   if (!mainWindow || mainWindow.isDestroyed()) return
@@ -1520,7 +1530,7 @@ function registerWindowsHotkeys() {
   globalShortcut.unregisterAll()
   const specs = [
     { key: 'shortcutCallCat', label: 'Call cat', handler: () => triggerCallCat() },
-    { key: 'shortcutTogglePause', label: 'Toggle pause', handler: () => toggleManualPause('globalShortcut') },
+    { key: 'shortcutTogglePause', label: 'Stay put', handler: () => toggleStayPut('globalShortcut') },
     { key: 'shortcutChat', label: 'Open AI chat', handler: () => triggerChatOpen('hotkey') },
   ]
   const nextStatus = {}
@@ -3304,9 +3314,11 @@ function buildTrayMenu() {
       },
     },
     {
-      label: isPaused ? '▶️  Resume' : '⏸️  Pause',
+      label: 'Stay put',
+      type: 'checkbox',
+      checked: isStayPut,
       click: () => {
-        toggleManualPause('tray')
+        toggleStayPut('tray')
       },
     },
     { type: 'separator' },
@@ -3423,8 +3435,10 @@ function registerIpcHandlers() {
       noteUserActivity('pauseAnimationIdle_disabled')
     }
 
-    if (settings.paused !== undefined && Boolean(settings.paused) !== isPaused) {
-      setManualPaused(Boolean(settings.paused), 'settings')
+    if (settings.stayPut !== undefined && Boolean(settings.stayPut) !== isStayPut) {
+      setStayPut(Boolean(settings.stayPut), 'settings')
+    } else if (settings.paused !== undefined && Boolean(settings.paused) !== isStayPut) {
+      setStayPut(Boolean(settings.paused), 'settings')
     }
 
     mainWindow?.webContents.send('settings:updated', settings)
@@ -4175,8 +4189,13 @@ function registerIpcHandlers() {
     notificationsManager?.setReminderActive(state !== 'IDLE_COUNTING')
   })
 
+  ipcMain.handle('stay-put:get', () => isStayPut)
+  ipcMain.on('stay-put:set', (_event, val) => setStayPut(val, 'renderer'))
+  ipcMain.on('stay-put:toggle', () => toggleStayPut('renderer'))
+
+  ipcMain.handle('is-paused', () => isStayPut)
   ipcMain.on('pause:set', (_event, paused) => {
-    setManualPaused(paused, 'renderer')
+    setStayPut(paused, 'renderer')
   })
 
   // ── Eye tracking (cursor follower) ──────────────────────────────────────
