@@ -8,10 +8,26 @@ export default function GeneralTab({ settings, saveSettingsPatch, capabilities }
     ? (capabilities?.autostart?.reason || 'Available in the installed app')
     : 'Launch automatically on desktop login'
 
-  const handlePauseToggle = (checked) => {
-    saveSettingsPatch({ paused: checked })
-    if (window.api?.setPaused) {
-      window.api.setPaused(checked)
+  const [stayPut, setStayPutState] = React.useState(false)
+
+  React.useEffect(() => {
+    let mounted = true
+    window.api?.getStayPut?.().then((val) => {
+      if (mounted) setStayPutState(Boolean(val))
+    })
+    const off = window.api?.on?.('stay-put:changed', (val) => {
+      if (mounted) setStayPutState(Boolean(val))
+    })
+    return () => {
+      mounted = false
+      off?.()
+    }
+  }, [])
+
+  const handleStayPutToggle = (checked) => {
+    setStayPutState(checked)
+    if (window.api?.setStayPut) {
+      window.api.setStayPut(checked)
     }
   }
 
@@ -39,8 +55,8 @@ export default function GeneralTab({ settings, saveSettingsPatch, capabilities }
           hint="Keep the cat in place and prevent autonomous walking"
         >
           <Toggle
-            checked={Boolean(settings.stayPut ?? settings.paused)}
-            onChange={(e) => handlePauseToggle(e.target.checked)}
+            checked={Boolean(stayPut)}
+            onChange={(e) => handleStayPutToggle(e.target.checked)}
             ariaLabel="Stay put"
           />
         </Row>

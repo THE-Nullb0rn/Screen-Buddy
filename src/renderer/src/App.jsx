@@ -16,6 +16,7 @@ import Mascot, { NORMAL_CAT_CX, NORMAL_CAT_CY } from './components/Mascot'
 import { useHunger } from './hooks/useHunger'
 import { useReminders, REMINDER_STATE } from './hooks/useReminders'
 import { playSound } from './soundManager'
+import { computeEffectivePauseState } from './pauseState'
 
 const POMODORO_WORK_SEC = 25 * 60
 const POMODORO_BREAK_SEC = 5 * 60
@@ -44,10 +45,18 @@ export default function App() {
   // ── Settings ───────────────────────────────────────────────────────────────
   const [settings, setSettingsState] = useState(null)
 
-  // Whether reminders/timers are paused
-  const [paused, setPaused] = useState(false)
+  // Fullscreen auto-pause (transient, from main process 'fullscreen:pause-state')
+  const [fullscreenAutoPause, setFullscreenAutoPause] = useState(false)
+  // Power suspended or screen locked (from power monitor events)
+  const [powerSuspended, setPowerSuspended] = useState(false)
   // Stay put mode (runtime-only, stops autonomous walking)
   const [stayPut, setStayPut] = useState(false)
+
+  const { autoPaused, stayPut: effectiveStayPut } = computeEffectivePauseState({
+    fullscreenAutoPause,
+    powerSuspended,
+    isStayPut: stayPut,
+  })
 
   // ── Chat state ─────────────────────────────────────────────────────────────
   const [chatState, setChatState] = useState('idle') // 'idle' | 'input' | 'waiting' | 'reply'
@@ -72,7 +81,7 @@ export default function App() {
     countdown,
   } = useReminders({
     settings,
-    paused,
+    paused: autoPaused,
     chatState,
     notificationVisible,
     isAsleep,
@@ -99,7 +108,7 @@ export default function App() {
     handleSleepChange,
   } = useHunger({
     settings,
-    paused,
+    paused: autoPaused,
     isReminderActive,
     isAsleep,
   })
@@ -125,13 +134,13 @@ export default function App() {
       if (settings?.notificationsEnabled !== false) {
         playSound('meow_hungry', {
           settings,
-          paused,
+          paused: autoPaused,
           isAsleep,
         })
       }
     }
     prevShowHungerRef.current = showHunger
-  }, [showHunger, settings, paused, isAsleep])
+  }, [showHunger, settings, autoPaused, isAsleep])
 
   const handleSleepChangeCombined = useCallback((sleeping) => {
     setIsAsleep(sleeping)
@@ -139,11 +148,11 @@ export default function App() {
   }, [handleSleepChange])
 
   const settingsRef = useRef(settings)
-  const pausedRef = useRef(paused)
+  const autoPausedRef = useRef(autoPaused)
   const isAsleepRef = useRef(isAsleep)
 
   useEffect(() => { settingsRef.current = settings }, [settings])
-  useEffect(() => { pausedRef.current = paused }, [paused])
+  useEffect(() => { autoPausedRef.current = autoPaused }, [autoPaused])
   useEffect(() => { isAsleepRef.current = isAsleep }, [isAsleep])
   useEffect(() => { window.api.sendReminderState?.(reminderState) }, [reminderState])
 
@@ -323,11 +332,9 @@ export default function App() {
   useEffect(() => {
     window.api.getSettings().then((s) => {
       setSettingsState(s)
-      setPaused(s.paused)
     })
     const off = window.api.on('settings:updated', (s) => {
       setSettingsState(s)
-      setPaused(s.paused)
     })
     return off
   }, [])
@@ -406,7 +413,7 @@ export default function App() {
     if (!timerRunning || timerMode === 'none') return
 
     const interval = setInterval(() => {
-      if (pausedRef.current) return // Respect pause!
+      if (autoPausedRef.current) return // Respect auto-pause!
 
       if (timerMode === 'stopwatch') {
         setTimerSeconds((prev) => {
@@ -484,8 +491,8 @@ export default function App() {
       startPomodoro(5) // Fast 5s pomodoro for instant verification
     })
 
-    const offPause = window.api.on('tray:pause-state', (isPaused) => {
-      setPaused(isPaused)
+    const offFullscreen = window.api.on('fullscreen:pause-state', (isFs) => {
+      setFullscreenAutoPause(Boolean(isFs))
     })
 
     const offStayPut = window.api.on('stay-put:changed', (isSp) => {
@@ -503,7 +510,7 @@ export default function App() {
       offStartStopwatch()
       offStopTimer()
       offTestPomodoro()
-      offPause()
+      offFullscreen?.()
       offStayPut?.()
       offStayPutBubble?.()
     }
@@ -511,15 +518,11 @@ export default function App() {
 
   // ── IPC: power monitor events ─────────────────────────────────────────────
   useEffect(() => {
-    const offSuspend = window.api.on('power:suspend', () => setPaused(true))
-    const offLock = window.api.on('power:lock-screen', () => setPaused(true))
+    const offSuspend = window.api.on('power:suspend', () => setPowerSuspended(true))
+    const offLock = window.api.on('power:lock-screen', () => setPowerSuspended(true))
 
-    const offResume = window.api.on('power:resume', () => {
-      if (!settingsRef.current?.paused) setPaused(false)
-    })
-    const offUnlock = window.api.on('power:unlock-screen', () => {
-      if (!settingsRef.current?.paused) setPaused(false)
-    })
+    const offResume = window.api.on('power:resume', () => setPowerSuspended(false))
+    const offUnlock = window.api.on('power:unlock-screen', () => setPowerSuspended(false))
     const offIdle = window.api.on('power:idle', (idle, reason) => {
       console.log(`[power] Idle transition: idle=${idle} source=${reason || 'unknown'}`)
       setIsSystemIdle(Boolean(idle))
@@ -533,6 +536,24 @@ export default function App() {
       offIdle()
     }
   }, [])
+
+  useEffect(() => {
+    if (isDebug) {
+      window.__sbTestSounds = () => {
+        playSound('purr', { settings: settingsRef.current, paused: autoPausedRef.current, isAsleep: isAsleepRef.current })
+        playSound('meow_happy', { settings: settingsRef.current, paused: autoPausedRef.current, isAsleep: false })
+        playSound('reminder', { settings: settingsRef.current, paused: autoPausedRef.current, isAsleep: isAsleepRef.current })
+        playSound('chat_reply', { settings: settingsRef.current, paused: autoPausedRef.current, isAsleep: isAsleepRef.current })
+      }
+      window.__sbDismissReminder = () => {
+        dismissReminder()
+      }
+      return () => {
+        delete window.__sbTestSounds
+        delete window.__sbDismissReminder
+      }
+    }
+  }, [isDebug, dismissReminder])
 
   // ── IPC: desktop notifications & app updates ──────────────────────────────
   useEffect(() => {
@@ -744,7 +765,7 @@ export default function App() {
         const canShow = (
           settingsRef.current?.notificationsEnabled !== false &&
           settingsRef.current?.catRemarks !== false &&
-          !pausedRef.current &&
+          !autoPausedRef.current &&
           !isAsleepRef.current &&
           !isReminderActive &&
           !showHunger &&
@@ -987,7 +1008,7 @@ export default function App() {
       if (isSuccess) {
         playSound('chat_reply', {
           settings: settingsRef.current,
-          paused: pausedRef.current,
+          paused: autoPausedRef.current,
           isAsleep: isAsleepRef.current,
         })
       }
@@ -1064,17 +1085,17 @@ export default function App() {
         catAnimationSpeed={settings.catAnimationSpeed}
         mouseReaction={settings.mouseReaction}
         eyeTracking={Boolean(settings.eyeTracking)}
-        stayPut={stayPut}
-        paused={paused}
+        stayPut={effectiveStayPut}
+        paused={autoPaused}
         animationFps={settings.animationFps}
         reduceResourceUsage={settings.reduceResourceUsage}
-        onPetStart={() => playSound('purr', { settings, paused, isAsleep })}
-        onEatStart={() => playSound('munch', { settings, paused, isAsleep })}
-        onFeedComplete={() => playSound('meow_happy', { settings, paused, isAsleep })}
-        onLeftClickReact={() => playSound('meow_happy', { settings, paused, isAsleep })}
-        onWakeUpClick={() => playSound('meow_happy', { settings, paused, isAsleep: false })}
+        onPetStart={() => playSound('purr', { settings, paused: autoPaused, isAsleep })}
+        onEatStart={() => playSound('munch', { settings, paused: autoPaused, isAsleep })}
+        onFeedComplete={() => playSound('meow_happy', { settings, paused: autoPaused, isAsleep })}
+        onLeftClickReact={() => playSound('meow_happy', { settings, paused: autoPaused, isAsleep })}
+        onWakeUpClick={() => playSound('meow_happy', { settings, paused: autoPaused, isAsleep: false })}
         onTriggerRemark={triggerRemark}
-        onCallMeow={() => playSound('meow_happy', { settings, paused, isAsleep: false })}
+        onCallMeow={() => playSound('meow_happy', { settings, paused: autoPaused, isAsleep: false })}
         onLaunchMeow={() => playSound('meow_happy', { settings, paused: false, isAsleep: false })}
         developerMode={Boolean(settings.developerMode)}
         moodEnabled={settings.moodEnabled !== false}

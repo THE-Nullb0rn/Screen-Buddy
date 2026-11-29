@@ -159,7 +159,7 @@ function getOldSheetImage(src, onLoaded) {
 }
 
 export const SPEED_FACTORS = {
-  slow: 0.5,
+  slow: 0.75,
   normal: 1,
   fast: 2,
 }

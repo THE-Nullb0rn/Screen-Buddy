@@ -31,50 +31,32 @@ export const IDLE_LIFE_INTERVAL_MIN_MS = 10000
 export const IDLE_LIFE_INTERVAL_MAX_MS = 25000
 export const IDLE_LIFE_SIT_CHANCE = 0.25
 
-export const WALK_SPEED_MIN_PX_S = 80
-export const WALK_SPEED_MAX_PX_S = 120
-// Derived from walk.png (210x300 cell rendered at 126x180, scale 0.6):
-// measured cat sprite bounding-box width across the 8 walk frames is 184-187 px (avg 185.6 px),
-// which equals ~111.4 rendered px (111 px) per full walk gait cycle at catSize=100.
-export const WALK_PX_PER_CYCLE = 111
+import {
+  WALK_SPEED_MIN_PX_S,
+  WALK_SPEED_MAX_PX_S,
+  RUN_SPEED_MIN_PX_S,
+  RUN_SPEED_MAX_PX_S,
+  WALK_PX_PER_CYCLE,
+  RUN_PX_PER_CYCLE,
+  WALK_END_EASE_MS,
+  evalTrapezoidTween,
+  computeNominalSpeed,
+  computeWalkDuration,
+  simulateWalk,
+} from '../walkPlanner'
 
-export const RUN_SPEED_MIN_PX_S = 240
-export const RUN_SPEED_MAX_PX_S = 320
-export const RUN_PX_PER_CYCLE = 219
-
-const WALK_END_EASE_MS = 250
-
-/**
- * Symmetric trapezoid velocity profile with short linear accel/decel ramps (<= 250 ms)
- * at both ends and constant cruise speed across the middle.
- */
-function evalTrapezoidTween(elapsedMs, durationMs, distPx) {
-  const T = Math.max(1, durationMs)
-  const e = Math.max(0, Math.min(T, elapsedMs))
-  const rampMs = Math.min(WALK_END_EASE_MS, T * 0.25)
-  const denomMs = Math.max(1, T - rampMs)
-  const cruisePxPerSec = (distPx * 1000) / denomMs
-
-  if (rampMs <= 0) {
-    return { fraction: e / T, speedPxPerSec: e >= T ? 0 : cruisePxPerSec }
-  }
-  if (e < rampMs) {
-    return {
-      fraction: (0.5 * e * e) / (rampMs * denomMs),
-      speedPxPerSec: cruisePxPerSec * (e / rampMs),
-    }
-  }
-  if (e <= T - rampMs) {
-    return {
-      fraction: (e - 0.5 * rampMs) / denomMs,
-      speedPxPerSec: cruisePxPerSec,
-    }
-  }
-  const rem = Math.max(0, T - e)
-  return {
-    fraction: Math.min(1, 1 - (0.5 * rem * rem) / (rampMs * denomMs)),
-    speedPxPerSec: cruisePxPerSec * (rem / rampMs),
-  }
+export {
+  WALK_SPEED_MIN_PX_S,
+  WALK_SPEED_MAX_PX_S,
+  RUN_SPEED_MIN_PX_S,
+  RUN_SPEED_MAX_PX_S,
+  WALK_PX_PER_CYCLE,
+  RUN_PX_PER_CYCLE,
+  WALK_END_EASE_MS,
+  evalTrapezoidTween,
+  computeNominalSpeed,
+  computeWalkDuration,
+  simulateWalk,
 }
 
 // Knockoff constants
@@ -1202,7 +1184,6 @@ export default function Mascot({
     kind = null,
     anim = 'walk',
     distanceOrTarget,
-    speedRange,
     token = null,
     gen = null,
     forcedDir = null,
@@ -1301,19 +1282,13 @@ export default function Mascot({
     standingFacingRef.current = dir
     facingRef.current = dir
 
-    const effectiveSpeedRange = speedRange || (
-      anim === 'run'
-        ? [RUN_SPEED_MIN_PX_S, RUN_SPEED_MAX_PX_S]
-        : [WALK_SPEED_MIN_PX_S, WALK_SPEED_MAX_PX_S]
-    )
-
     const speedFactor = typeof catAnimationSpeedRef.current === 'number'
       ? catAnimationSpeedRef.current
       : (SPEED_FACTORS[catAnimationSpeedRef.current] || 1.0)
     const speedMult = getMovementSpeedMultiplier(statsRef.current?.energy ?? 100, new Date())
-    const nominalSpeed = randBetween(effectiveSpeedRange[0], effectiveSpeedRange[1]) * speedMult * speedFactor
+    const nominalSpeed = computeNominalSpeed({ anim, speedFactor, speedMult })
 
-    const duration = (realDist / nominalSpeed) * 1000
+    const duration = computeWalkDuration({ dist: realDist, nominalSpeed, minDuration: 400 })
     const groundSpeed = realDist / (duration / 1000)
 
     const baseFps = anim === 'run' ? 14 : 12
@@ -3382,8 +3357,13 @@ export default function Mascot({
     chaseStartTimeoutRef.current = setTimeout(() => {
       chaseStartTimeoutRef.current = null
       const startTime = performance.now()
-      const duration = 400
       const leapDist = Math.abs(lockedTargetX - lockedStartX)
+      const speedFactor = typeof catAnimationSpeedRef.current === 'number'
+        ? catAnimationSpeedRef.current
+        : (SPEED_FACTORS[catAnimationSpeedRef.current] || 1.0)
+      const speedMult = getMovementSpeedMultiplier(statsRef.current?.energy ?? 100, new Date())
+      const nominalSpeed = computeNominalSpeed({ anim: 'walk', speedFactor, speedMult })
+      const duration = computeWalkDuration({ dist: leapDist, nominalSpeed, minDuration: 400 })
       const easeOut = (t) => 1 - Math.pow(1 - t, 3)
       let chaseRafCount = 0
       let chaseIpcMs = 0
@@ -3672,8 +3652,8 @@ export default function Mascot({
         ? catAnimationSpeedRef.current
         : (SPEED_FACTORS[catAnimationSpeedRef.current] || 1.0)
       const speedMult = getMovementSpeedMultiplier(statsRef.current?.energy ?? 100, new Date())
-      const nominalSpeed = WALK_SPEED_MAX_PX_S * speedMult * speedFactor
-      const duration = Math.max(400, (dist / Math.max(1, nominalSpeed)) * 1000)
+      const nominalSpeed = computeNominalSpeed({ anim: 'walk', speedFactor, speedMult })
+      const duration = computeWalkDuration({ dist, nominalSpeed, minDuration: 400 })
       const stridePxPerCycle = Math.max(1, getStrideForAnimRef.current?.('walk') ?? WALK_PX_PER_CYCLE)
       const baseFps = 12
       const initialRate = clamp(nominalSpeed / (stridePxPerCycle * (baseFps / 8)), 0.05, 4.0)

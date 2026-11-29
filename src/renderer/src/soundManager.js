@@ -38,6 +38,19 @@ function resolveSoundUrl(clipName) {
 }
 
 export function playSound(clipName, { settings, paused, isAsleep }) {
+  const isDebug = Boolean(settings?.developerMode) || (typeof process !== 'undefined' && (process.env?.SCREEN_BUDDY_DEBUG === '1' || process.env?.NODE_ENV === 'development'))
+  let blockGate = null
+  if (paused) blockGate = 'paused'
+  else if (!settings?.soundEffects) blockGate = '!soundEffects'
+  else if (clipName === 'reminder' && settings.reminderSound === false) blockGate = 'reminderSound=false'
+  else if (clipName === 'chat_reply' && !settings.notificationSounds) blockGate = '!notificationSounds'
+  else if (CAT_VOICE_CLIPS.has(clipName) && !settings.catVoiceSounds) blockGate = '!catVoiceSounds'
+  else if (CAT_VOICE_CLIPS.has(clipName) && isAsleep) blockGate = 'isAsleep'
+
+  if (isDebug) {
+    console.log(`[sound] clip=${clipName} paused=${Boolean(paused)} isAsleep=${Boolean(isAsleep)} soundEffects=${settings?.soundEffects} soundVolume=${settings?.soundVolume} result=${blockGate ? 'BLOCKED:' + blockGate : 'PLAYED'}`)
+  }
+
   if (paused) return
 
   // Master switch: Sound Effects must be ON

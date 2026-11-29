@@ -169,6 +169,7 @@ contextBridge.exposeInMainWorld('api', {
       'reminder:trigger',
       'settings:updated',
       'tray:pause-state',
+      'fullscreen:pause-state',
       'stay-put:changed',
       'stay-put:bubble',
       'timer:start-pomodoro',

@@ -175,34 +175,54 @@ test('stay-put: in-progress walk ends with clean smooth stop and standing pose',
   assert.strictEqual(pose, 'standidle', 'Cat must end in standidle pose after smooth stop')
 })
 
+const { computeEffectivePauseState } = require('../src/renderer/src/pauseState')
+
 test('stay-put: does not block reminders, hunger, mood, sleep, sound, or reactions', () => {
-  const stayPut = true
-  const paused = false
+  // 1. Stay put ON (user toggled Stay put)
+  const stateStayPutOn = computeEffectivePauseState({
+    fullscreenAutoPause: false,
+    powerSuspended: false,
+    isStayPut: true,
+  })
 
-  // 1. Reminders timer condition
+  assert.strictEqual(stateStayPutOn.autoPaused, false, 'autoPaused must be false when Stay put is ON')
+  assert.strictEqual(stateStayPutOn.stayPut, true, 'stayPut must be true when Stay put is ON')
+
+  // Real gating checks using exact values passed by App.jsx
   // In useReminders.js: if (paused) return
-  let reminderAdvanced = false
-  if (!paused) {
-    reminderAdvanced = true
-  }
-  assert.strictEqual(reminderAdvanced, true, 'Reminders must progress when stayPut is ON and paused is false')
+  assert.strictEqual(stateStayPutOn.autoPaused, false, 'Reminders must progress when stayPut is ON')
 
-  // 2. Sound manager condition
   // In soundManager.js: if (paused) return
   let soundPlayed = false
-  const playSound = (_clip, options) => {
-    if (options.paused) return
-    soundPlayed = true
+  const playSoundGate = (clip, options) => {
+    if (options.paused) return false
+    return true
   }
-  playSound('purr', { paused })
-  assert.strictEqual(soundPlayed, true, 'Sounds must play when stayPut is ON')
+  assert.strictEqual(playSoundGate('purr', { paused: stateStayPutOn.autoPaused }), true, 'purr sound must play when stayPut is ON')
+  assert.strictEqual(playSoundGate('meow_happy', { paused: stateStayPutOn.autoPaused }), true, 'meow_happy must play when stayPut is ON')
+  assert.strictEqual(playSoundGate('reminder', { paused: stateStayPutOn.autoPaused }), true, 'reminder sound must play when stayPut is ON')
+  assert.strictEqual(playSoundGate('chat_reply', { paused: stateStayPutOn.autoPaused }), true, 'chat_reply sound must play when stayPut is ON')
 
-  // 3. Autononous walk blocked
-  let autonomousWalkStarted = false
-  const startAutonomousWalk = () => {
-    if (stayPut) return
-    autonomousWalkStarted = true
-  }
-  startAutonomousWalk()
-  assert.strictEqual(autonomousWalkStarted, false, 'Autonomous walk must be blocked when stayPut is ON')
+  // Autonomous walk blocked
+  const canStartAutonomousWalk = (sp) => !sp
+  assert.strictEqual(canStartAutonomousWalk(stateStayPutOn.stayPut), false, 'Autonomous walk must be blocked when stayPut is ON')
+
+  // 2. Fullscreen auto-pause ON (game/fullscreen app active)
+  const stateFullscreenOn = computeEffectivePauseState({
+    fullscreenAutoPause: true,
+    powerSuspended: false,
+    isStayPut: false,
+  })
+  assert.strictEqual(stateFullscreenOn.autoPaused, true, 'autoPaused must be true when fullscreen auto-pause is ON')
+  assert.strictEqual(stateFullscreenOn.stayPut, false, 'stayPut must be false when only fullscreen auto-pause is ON')
+  assert.strictEqual(playSoundGate('reminder', { paused: stateFullscreenOn.autoPaused }), false, 'Sounds must be blocked when fullscreen auto-pause is ON')
+
+  // 3. Power suspend / screen locked
+  const statePowerSuspend = computeEffectivePauseState({
+    fullscreenAutoPause: false,
+    powerSuspended: true,
+    isStayPut: false,
+  })
+  assert.strictEqual(statePowerSuspend.autoPaused, true, 'autoPaused must be true when power suspended')
+  assert.strictEqual(playSoundGate('reminder', { paused: statePowerSuspend.autoPaused }), false, 'Sounds must be blocked during power suspend')
 })

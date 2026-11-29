@@ -1,148 +1,39 @@
 const { test } = require('node:test')
 const assert = require('node:assert')
 
-const WALK_PX_PER_CYCLE = 111
-const WALK_END_EASE_MS = 250
-const WALK_SPEED_MIN_PX_S = 80
-const WALK_SPEED_MAX_PX_S = 120
+const {
+  WALK_SPEED_MIN_PX_S,
+  WALK_SPEED_MAX_PX_S,
+  RUN_SPEED_MIN_PX_S,
+  RUN_SPEED_MAX_PX_S,
+  WALK_PX_PER_CYCLE,
+  RUN_PX_PER_CYCLE,
+  WALK_END_EASE_MS,
+  SPEED_FACTORS,
+  evalTrapezoidTween,
+  computeNominalSpeed,
+  computeWalkDuration,
+  simulateWalk,
+} = require('../src/renderer/src/walkPlanner')
 
-function evalTrapezoidTween(elapsedMs, durationMs, distPx) {
-  const T = Math.max(1, durationMs)
-  const e = Math.max(0, Math.min(T, elapsedMs))
-  const rampMs = Math.min(WALK_END_EASE_MS, T * 0.25)
-  const denomMs = Math.max(1, T - rampMs)
-  const cruisePxPerSec = (distPx * 1000) / denomMs
+test('walk planner: speed ratios slow:normal:fast = 0.75:1:2 and normal equals v0.1.3 base speed (120 px/s)', () => {
+  const normalSpeed = computeNominalSpeed({ anim: 'walk', speedFactor: SPEED_FACTORS.normal })
+  const slowSpeed = computeNominalSpeed({ anim: 'walk', speedFactor: SPEED_FACTORS.slow })
+  const fastSpeed = computeNominalSpeed({ anim: 'walk', speedFactor: SPEED_FACTORS.fast })
 
-  if (rampMs <= 0) {
-    return { fraction: e / T, speedPxPerSec: e >= T ? 0 : cruisePxPerSec }
-  }
-  if (e < rampMs) {
-    return {
-      fraction: (0.5 * e * e) / (rampMs * denomMs),
-      speedPxPerSec: cruisePxPerSec * (e / rampMs),
-    }
-  }
-  if (e <= T - rampMs) {
-    return {
-      fraction: (e - 0.5 * rampMs) / denomMs,
-      speedPxPerSec: cruisePxPerSec,
-    }
-  }
-  const rem = Math.max(0, T - e)
-  return {
-    fraction: Math.min(1, 1 - (0.5 * rem * rem) / (rampMs * denomMs)),
-    speedPxPerSec: cruisePxPerSec * (rem / rampMs),
-  }
-}
+  // v0.1.3 base speed constant is WALK_SPEED_MAX_PX_S = 120 px/s
+  assert.strictEqual(WALK_SPEED_MAX_PX_S, 120, 'v0.1.3 base speed constant must be 120 px/s')
+  assert.strictEqual(normalSpeed, 120, 'Normal walk speed must match v0.1.3 base speed (120 px/s)')
+  assert.strictEqual(slowSpeed, 90, 'Slow walk speed must be 0.75 of normal (90 px/s)')
+  assert.strictEqual(fastSpeed, 240, 'Fast walk speed must be double normal (240 px/s)')
 
-/**
- * Simulates a discrete frame-by-frame walk tween execution.
- */
-function simulateWalk({
-  dist,
-  speedFactor = 1.0,
-  cancelAtFrac = null,
-  dtMs = 16.667,
-  isHoveringHead = false,
-}) {
-  const nominalSpeed = ((WALK_SPEED_MIN_PX_S + WALK_SPEED_MAX_PX_S) / 2) * speedFactor
-  const duration = (dist / nominalSpeed) * 1000
-  const strideL = WALK_PX_PER_CYCLE
-
-  let now = 0
-  let currentX = 0
-  let targetX = dist
-  let cyclesAccum = 0
-  let cancelling = false
-  let cancelStartNow = 0
-  let cancelStartX = 0
-  let cancelTargetX = 0
-  let cancelDuration = 0
-  let completed = false
-  let currentPose = 'walk-right'
-
-  const frames = []
-
-  while (!completed && now < duration * 2 + 1000) {
-    now += dtMs
-
-    // Trigger cancel if scheduled
-    if (!cancelling && cancelAtFrac !== null && now >= duration * cancelAtFrac) {
-      cancelling = true
-      cancelStartNow = now
-      const elapsed = Math.max(0, now - dtMs)
-      const { fraction, speedPxPerSec } = evalTrapezoidTween(elapsed, duration, dist)
-      const curX = fraction * dist
-      const remMs = Math.max(0, duration - elapsed)
-      const stopDur = Math.min(WALK_END_EASE_MS, Math.max(60, Math.round(remMs)))
-      const slideDist = 0.5 * speedPxPerSec * (stopDur / 1000)
-      const remDist = Math.abs(dist - curX)
-      const clampedSlide = Math.min(remDist, slideDist)
-
-      cancelStartX = curX
-      cancelTargetX = curX + clampedSlide
-      cancelDuration = stopDur
-    }
-
-    if (cancelling) {
-      const stopElapsed = Math.max(0, now - cancelStartNow)
-      const stopDur = Math.max(1, cancelDuration)
-      const u = Math.min(1, stopElapsed / stopDur)
-      const decelFrac = 1 - (1 - u) * (1 - u)
-      const stopX = cancelStartX + (cancelTargetX - cancelStartX) * decelFrac
-      const stopSpan = Math.abs(cancelTargetX - cancelStartX)
-      const speedPxPerSec = (2 * stopSpan * (1 - u)) / (stopDur / 1000)
-
-      const cyclesPerSec = speedPxPerSec / strideL
-      cyclesAccum += (dtMs / 1000) * cyclesPerSec
-      currentX = stopX
-
-      // Check pose guard: while position is moving, pose must remain walk
-      if (u < 1) {
-        // Even if isHoveringHead is true, pose must not change to purr while walking
-        if (!currentPose.startsWith('walk')) {
-          throw new Error(`Pose became ${currentPose} during movement!`)
-        }
-      } else {
-        completed = true
-        currentPose = 'standidle'
-      }
-    } else {
-      const elapsed = Math.min(duration, now)
-      const { fraction, speedPxPerSec } = evalTrapezoidTween(elapsed, duration, dist)
-      currentX = fraction * dist
-
-      const cyclesPerSec = speedPxPerSec / strideL
-      cyclesAccum += (dtMs / 1000) * cyclesPerSec
-
-      // Check pose guard: while position is moving, pose must remain walk
-      if (elapsed < duration) {
-        if (!currentPose.startsWith('walk')) {
-          throw new Error(`Pose became ${currentPose} during movement!`)
-        }
-      } else {
-        completed = true
-        currentPose = 'standidle'
-      }
-    }
-
-    frames.push({ now, currentX, currentPose })
-  }
-
-  const finalDist = currentX
-  const strideRatio = (cyclesAccum * strideL) / (finalDist || 1)
-
-  return {
-    finalDist,
-    cyclesAccum,
-    strideRatio,
-    frames,
-  }
-}
+  assert.strictEqual(slowSpeed / normalSpeed, 0.75, 'Slow:normal ratio must be exactly 0.75')
+  assert.strictEqual(fastSpeed / normalSpeed, 2.0, 'Fast:normal ratio must be exactly 2.0')
+})
 
 test('walk planner: stride cycle ratio in [0.9, 1.1], arrival <= 2px, and monotonic progress for 100-1500px across slow/normal/fast', () => {
   const distances = [100, 150, 200, 260, 350, 500, 800, 1200, 1500]
-  const speedFactors = [0.5, 1.0, 2.0] // slow, normal, fast
+  const speedFactors = [SPEED_FACTORS.slow, SPEED_FACTORS.normal, SPEED_FACTORS.fast] // slow (0.75), normal (1.0), fast (2.0)
 
   for (const dist of distances) {
     for (const speedFactor of speedFactors) {

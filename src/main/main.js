@@ -650,6 +650,7 @@ app.whenReady().then(async () => {
     global.__sbDebugSetCursor = (pt) => {
       debugCursorOverride = pt ? { x: pt.x, y: pt.y } : null
     }
+    global.__sbDebugSetStayPut = (val, src) => setStayPut(val, src || 'debug')
     global.__sbDebugTriggerCall = () => triggerCallCat()
     global.__sbDebugTriggerChat = () => triggerChatOpen('debug-hook')
     global.__sbDebugGetCallWatch = () => activeCallWatch ? { callId: activeCallWatch.callId, anchorX: activeCallWatch.anchorX, anchorY: activeCallWatch.anchorY } : null
@@ -1213,7 +1214,7 @@ function setStayPut(val, source) {
   }
 
   mainWindow?.webContents.send('stay-put:changed', isStayPut)
-  mainWindow?.webContents.send('tray:pause-state', isStayPut)
+  settingsWindow?.webContents.send('stay-put:changed', isStayPut)
 
   const bubbleText = isStayPut ? "I'll stay here" : "Free to roam"
   mainWindow?.webContents.send('stay-put:bubble', bubbleText)
@@ -3435,11 +3436,8 @@ function registerIpcHandlers() {
       noteUserActivity('pauseAnimationIdle_disabled')
     }
 
-    if (settings.stayPut !== undefined && Boolean(settings.stayPut) !== isStayPut) {
-      setStayPut(Boolean(settings.stayPut), 'settings')
-    } else if (settings.paused !== undefined && Boolean(settings.paused) !== isStayPut) {
-      setStayPut(Boolean(settings.paused), 'settings')
-    }
+    delete settings.paused
+    delete settings.stayPut
 
     mainWindow?.webContents.send('settings:updated', settings)
     settingsWindow?.webContents.send('settings:updated', settings)

@@ -153,6 +153,10 @@ export function useReminders({
     const showCard =
       settingsRef.current?.notificationsEnabled !== false &&
       settingsRef.current?.reminderNotifications !== false
+    const isDebug = Boolean(settingsRef.current?.developerMode) || (typeof process !== 'undefined' && (process.env?.SCREEN_BUDDY_DEBUG === '1' || process.env?.NODE_ENV === 'development'))
+    if (isDebug) {
+      console.log(`[reminder] creating card id=${item?.id} text="${item?.text}" showCard=${showCard}`)
+    }
     if (showCard) {
       playSound('reminder', {
         settings: settingsRef.current,
@@ -269,6 +273,11 @@ export function useReminders({
       !notificationVisibleRef.current &&
       !isAsleepRef.current
 
+    const isDebug = Boolean(settingsRef.current?.developerMode) || (typeof process !== 'undefined' && (process.env?.SCREEN_BUDDY_DEBUG === '1' || process.env?.NODE_ENV === 'development'))
+    if (isDebug) {
+      console.log(`[reminder] check startReminder id=${item?.id} canStart=${canStart} paused=${pausedRef.current} state=${reminderStateRef.current}`)
+    }
+
     if (canStart) {
       startReminder(item)
     } else {
@@ -311,6 +320,10 @@ export function useReminders({
       }
 
       const isPaused = Boolean(pausedRef.current)
+      const isDebug = Boolean(settingsRef.current?.developerMode) || (typeof process !== 'undefined' && (process.env?.SCREEN_BUDDY_DEBUG === '1' || process.env?.NODE_ENV === 'development'))
+      if (isDebug && isPaused) {
+        console.log(`[reminder] tick isPaused=${isPaused}`)
+      }
       const isAway = Boolean(isAsleepRef.current)
       const list = s.remindersList || []
       const enabledItems = list.filter((r) => r.enabled !== false)
