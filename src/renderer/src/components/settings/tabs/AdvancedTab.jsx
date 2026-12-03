@@ -164,7 +164,7 @@ export default function AdvancedTab({
         <Row
           icon={Zap}
           label="Reduce resource usage"
-          hint="Lower particle effects and rendering priority to save power"
+          hint="Cap animation at 30 FPS and turn off eye tracking and cursor chase"
         >
           <Toggle
             checked={Boolean(settings.reduceResourceUsage)}
@@ -188,7 +188,7 @@ export default function AdvancedTab({
         <Row
           icon={Zap}
           label="Limit background CPU usage"
-          hint="Throttles idle loop ticks when window is unfocused"
+          hint="Reduce background polling and animation rate to save CPU"
         >
           <Toggle
             checked={Boolean(settings.limitBackgroundCpu)}

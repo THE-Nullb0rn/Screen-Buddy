@@ -32,11 +32,15 @@ class TypingDetector {
       return { available: true }
     }
     if (this._uiohookFailed) {
-      return { available: false, reason: 'Global keyboard hook failed (using fallback)' }
+      return { available: false, reason: 'Global keyboard hook failed' }
     }
     return this._uiohookProvider
       ? this._uiohookProvider.checkAvailability()
       : { available: false, reason: 'Keyboard hook provider missing' }
+  }
+
+  _isSimulationAllowed(settings = this._lastSettings) {
+    return Boolean(settings?.developerMode) || process.env.SCREEN_BUDDY_SIMULATE_TYPING === '1'
   }
 
   async getBestSupportedProvider() {
@@ -49,10 +53,7 @@ class TypingDetector {
   }
 
   _computeShouldEnable(settings) {
-    if (process.platform === 'win32') {
-      return Boolean(settings?.systemTypingDetection) && !this._paused
-    }
-    return !!(settings?.systemTypingDetection || settings?.pauseAnimationIdle)
+    return Boolean(settings?.systemTypingDetection) && !this._paused
   }
 
   async setPaused(paused) {
@@ -65,8 +66,10 @@ class TypingDetector {
   }
 
   async updateSettings(settings) {
+    const prevSimAllowed = this._isSimulationAllowed()
     this._lastSettings = settings
     const shouldEnable = this._computeShouldEnable(settings)
+    const simAllowedChanged = prevSimAllowed !== this._isSimulationAllowed()
 
     if (this.isEnabled !== shouldEnable) {
       this.isEnabled = shouldEnable
@@ -76,19 +79,46 @@ class TypingDetector {
       } else {
         await this._stopDetection()
       }
+    } else if (this.isEnabled && simAllowedChanged) {
+      await this._startDetection()
     }
   }
 
   async checkPermissionStatus() {
     if (process.platform === 'win32') {
+      if (this._uiohookFailed) {
+        return {
+          supported: true,
+          permitted: false,
+          provider: 'uiohook',
+          instructions: 'Global keyboard hook (uiohook-napi) failed to load; system typing detection is unavailable.'
+        }
+      }
+      const avail = this._uiohookProvider
+        ? this._uiohookProvider.checkAvailability()
+        : { available: false, reason: 'Keyboard hook provider missing' }
+      if (!avail.available) {
+        return {
+          supported: true,
+          permitted: false,
+          provider: 'uiohook',
+          instructions: avail.reason || 'Global keyboard hook (uiohook-napi) failed to load.'
+        }
+      }
       return { supported: true, permitted: true, provider: 'uiohook' }
     }
     const provider = await this.getBestSupportedProvider()
 
     if (provider.id === 'simulation') {
-      // If we're falling back to simulation, we don't have true system typing detection.
-      // But we report granted so the UI doesn't show errors, or we can just say granted.
-      return { supported: true, permitted: true, provider: provider.id }
+      if (this._isSimulationAllowed()) {
+        return { supported: true, permitted: true, provider: provider.id }
+      }
+      return {
+        supported: true,
+        permitted: false,
+        provider: 'none',
+        instructions: 'System typing detection requires read permission for /dev/input (sudo usermod -aG input $USER).'
+      }
     }
 
     const hasPerm = await provider.hasPermission()
@@ -109,12 +139,28 @@ class TypingDetector {
     await this._stopDetection()
 
     const provider = await this.getBestSupportedProvider()
-    if (await provider.hasPermission()) {
-      this.activeProvider = provider
+    let chosenProvider = null
+
+    if (provider.id === 'simulation') {
+      if (this._isSimulationAllowed()) {
+        chosenProvider = provider
+      } else {
+        console.log('[TypingDetector] No real typing provider supported; SimulationProvider disabled outside developer mode')
+        this.activeProvider = null
+        return
+      }
+    } else if (await provider.hasPermission()) {
+      chosenProvider = provider
+    } else if (this._isSimulationAllowed()) {
+      chosenProvider = this.providers.find(p => p.id === 'simulation') || null
     } else {
-      // Fallback to simulation if preferred provider lacks permissions
-      this.activeProvider = this.providers.find(p => p.id === 'simulation')
+      console.log(`[TypingDetector] Provider ${provider.name} lacks permission; SimulationProvider disabled outside developer mode`)
+      this.activeProvider = null
+      return
     }
+
+    this.activeProvider = chosenProvider
+    if (!this.activeProvider) return
 
     const handleActivity = (event) => {
       if (process.env.SCREEN_BUDDY_DEBUG === '1') {
@@ -131,19 +177,26 @@ class TypingDetector {
     } catch (err) {
       if (this.activeProvider?.id === 'uiohook') {
         this._uiohookFailed = true
-        console.warn(`[TypingDetector] uiohook-napi unavailable (${err.message}); falling back to SimulationProvider`)
-        const sim = this.providers.find(p => p.id === 'simulation')
-        if (sim) {
-          this.activeProvider = sim
-          try {
-            await sim.start(handleActivity)
-          } catch (simErr) {
-            console.error(`[TypingDetector] Failed to start fallback SimulationProvider: ${simErr.message}`)
+        if (this._isSimulationAllowed()) {
+          console.warn(`[TypingDetector] uiohook-napi unavailable (${err.message}); falling back to SimulationProvider (developer mode)`)
+          const sim = this.providers.find(p => p.id === 'simulation')
+          if (sim) {
+            this.activeProvider = sim
+            try {
+              await sim.start(handleActivity)
+            } catch (simErr) {
+              console.error(`[TypingDetector] Failed to start fallback SimulationProvider: ${simErr.message}`)
+              this.activeProvider = null
+            }
+            return
           }
         }
+        console.warn(`[TypingDetector] uiohook-napi unavailable (${err.message}); typing detection inactive`)
+        this.activeProvider = null
         return
       }
       console.error(`[TypingDetector] Failed to start provider: ${err.message}`)
+      this.activeProvider = null
     }
   }
 

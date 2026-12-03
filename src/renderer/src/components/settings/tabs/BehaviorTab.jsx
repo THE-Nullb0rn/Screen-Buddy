@@ -46,12 +46,12 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
   }, [])
 
   useEffect(() => {
-    if (isLinux && settings.systemTypingDetection) {
+    if ((isLinux || isWin32) && settings.systemTypingDetection) {
       checkTypingPerm()
     } else {
       setTypingPerm(null)
     }
-  }, [isLinux, settings.systemTypingDetection, checkTypingPerm])
+  }, [isLinux, isWin32, settings.systemTypingDetection, settings.developerMode, checkTypingPerm])
 
   const dragButtonOptions = [
     { value: 'left', label: 'Left button' },
@@ -105,7 +105,7 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
               />
             </Row>
 
-            {isLinux && settings.systemTypingDetection && typingPerm && !typingPerm.permitted && (
+            {(isLinux || (isWin32 && !typingDisabled)) && settings.systemTypingDetection && typingPerm && !typingPerm.permitted && (
               <div className="sb-permission-box">
                 <div className="sb-permission-box__content">
                   <AlertCircle size={18} className="sb-permission-box__icon" />

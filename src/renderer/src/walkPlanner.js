@@ -177,3 +177,95 @@ export function simulateWalk({
     frames,
   }
 }
+
+/**
+ * Merge a pending wake target pose with an incoming wake target pose.
+ * Typing poses ('typingfast', 'typing') strictly outrank non-typing poses ('idle').
+ */
+export function mergeWakeTarget(currentTarget, nextTarget) {
+  const priority = (pose) => {
+    if (pose === 'typingfast' || pose === 'typing') return 2
+    if (pose) return 1
+    return 0
+  }
+  const curP = priority(currentTarget)
+  const nextP = priority(nextTarget)
+  if (nextP >= curP && nextTarget) {
+    return nextTarget
+  }
+  return currentTarget || nextTarget || 'idle'
+}
+
+/**
+ * Resolve final pose after wakeup completes: typing targets older than
+ * maxTypingAgeMs fall back to 'idle'.
+ */
+export function resolveWakePose(pendingTarget, nowMs, lastTypingEventTimeMs, maxTypingAgeMs = 800) {
+  let nextPose = pendingTarget || 'idle'
+  if ((nextPose === 'typing' || nextPose === 'typingfast') && (nowMs - lastTypingEventTimeMs > maxTypingAgeMs)) {
+    nextPose = 'idle'
+  }
+  return nextPose
+}
+
+/**
+ * Pure gate for playMeow non-override playback.
+ */
+export function shouldPlayMeow({
+  isOverride = false,
+  pose,
+  dragging = false,
+  dragPointerDown = false,
+  reason,
+  nowMs = Date.now(),
+  lastMeowTimeMs = 0,
+  paused = false,
+  settings = null,
+}) {
+  if (isOverride) return true
+  if (pose === 'sleep') return false
+  if (dragging || dragPointerDown) return false
+  if (pose === 'typing' || pose === 'typingfast') return false
+
+  const cooldown = (reason === 'reminder' || reason === 'hunger') ? 4000 : 12000
+  if (nowMs - lastMeowTimeMs < cooldown) return false
+
+  if (paused) return false
+  if (!settings?.soundEffects) return false
+  if (!settings?.catVoiceSounds) return false
+  return true
+}
+
+/**
+ * Determine how the roaming loop's blocked branch should handle current block flags.
+ * When blocked solely by idle-pause, keep the cat asleep / preserve pose instead of waking.
+ */
+export function getRoamBlockAction({
+  isReminder = false,
+  pomodoroCelebrating = false,
+  chatState = 'idle',
+  notificationVisible = false,
+  hungerSit = false,
+  isCareActive = false,
+  effectiveIdlePaused = false,
+  hasActiveCall = false,
+  dragging = false,
+} = {}) {
+  const hasOtherRoamBlock = Boolean(
+    isReminder ||
+    pomodoroCelebrating ||
+    chatState !== 'idle' ||
+    notificationVisible ||
+    hungerSit ||
+    isCareActive ||
+    hasActiveCall ||
+    dragging
+  )
+  const isBlocked = hasOtherRoamBlock || Boolean(effectiveIdlePaused)
+  if (!isBlocked) return 'none'
+  if (isCareActive) return 'preserve_care'
+  if (isReminder) return 'reminder_alert'
+  if (effectiveIdlePaused && !hasOtherRoamBlock) return 'idle_pause_only'
+  if (chatState !== 'idle') return 'chat_open'
+  return 'wake_and_idle'
+}

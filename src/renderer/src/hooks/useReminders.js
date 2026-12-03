@@ -4,6 +4,11 @@
  */
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { playSound } from '../soundManager'
+import {
+  getReminderSnoozeCount,
+  deleteReminderSnoozeCounts,
+  applySnoozeCount,
+} from '../reminderHelpers'
 
 export const REMINDER_STATE = {
   IDLE_COUNTING: 'IDLE_COUNTING',
@@ -89,7 +94,7 @@ export function useReminders({
 
   const startReminderRef = useRef(null)
 
-  const dismissReminder = useCallback(() => {
+  const finishDismiss = useCallback((keepSnoozeCount = false) => {
     if (autoDismissTimerRef.current) {
       clearTimeout(autoDismissTimerRef.current)
       autoDismissTimerRef.current = null
@@ -97,6 +102,10 @@ export function useReminders({
     if (entranceTimerRef.current) {
       clearTimeout(entranceTimerRef.current)
       entranceTimerRef.current = null
+    }
+
+    if (!keepSnoozeCount && currentReminderRef.current) {
+      deleteReminderSnoozeCounts(snoozeCountsRef.current, currentReminderRef.current)
     }
 
     setReminderState(REMINDER_STATE.EXIT)
@@ -126,6 +135,10 @@ export function useReminders({
     }, exitDuration)
   }, [])
 
+  const dismissReminder = useCallback(() => {
+    finishDismiss(false)
+  }, [finishDismiss])
+
   const startReminder = useCallback((item) => {
     if (!item) return
     currentReminderRef.current = item
@@ -134,6 +147,13 @@ export function useReminders({
 
     if (!item._fromSnooze) {
       snoozeCountsRef.current.delete(item.id)
+      if (Array.isArray(item.groupedItems)) {
+        for (const child of item.groupedItems) {
+          if (child?.id && !child._fromSnooze) {
+            snoozeCountsRef.current.delete(child.id)
+          }
+        }
+      }
     }
 
     let data
@@ -212,14 +232,11 @@ export function useReminders({
     if (!item) return
 
     const maxLimit = settingsRef.current?.reminderAutoSnoozeLimit ?? 3
-    const curCount = snoozeCountsRef.current.get(item.id) || 0
-    if (curCount >= maxLimit) {
-      snoozeCountsRef.current.delete(item.id)
-      dismissReminder()
+    const { allowed } = applySnoozeCount(snoozeCountsRef.current, item, maxLimit)
+    if (!allowed) {
+      finishDismiss(false)
       return
     }
-
-    snoozeCountsRef.current.set(item.id, curCount + 1)
 
     const snoozeMinutes = settingsRef.current?.reminderSnoozeDuration || 5
     const snoozeSec = snoozeMinutes * 60
@@ -231,8 +248,8 @@ export function useReminders({
       })
     }
 
-    dismissReminder()
-  }, [dismissReminder])
+    finishDismiss(true)
+  }, [finishDismiss])
 
   const triggerReminder = useCallback((typeOrId) => {
     if (settingsRef.current?.remindersEnabled === false) return
@@ -507,7 +524,7 @@ export function useReminders({
   }, [])
 
   const canSnooze = currentReminder
-    ? (snoozeCountsRef.current.get(currentReminder.id) || 0) <
+    ? getReminderSnoozeCount(snoozeCountsRef.current, currentReminder) <
       (settingsRef.current?.reminderAutoSnoozeLimit ?? 3)
     : true
 
