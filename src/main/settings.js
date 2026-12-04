@@ -258,7 +258,6 @@ const DEFAULT_SETTINGS = {
   chatUseCatPersonality: true,
   chatThinkingIndicator: true,
   chatCatAnimations: true,
-  chatMultiLanguage: false,
   chatAutoHide: true,
   chatInputTimeoutSec: 60,
   chatWindowStyle: 'bubble',
@@ -292,7 +291,6 @@ const DEFAULT_SETTINGS = {
   dragButton: 'right',
   doubleClickAction: 'chat',
   rightDoubleClickAction: 'settings',
-  pettingEffects: true,
   catRemarks: true,
   shortcutCallCat: process.platform === 'win32' ? 'Ctrl+Alt+Shift+C' : 'Ctrl+Alt+C',
   shortcutTogglePause: 'Ctrl+Alt+P',
@@ -320,7 +318,6 @@ const DEFAULT_SETTINGS = {
   limitBackgroundCpu: false,
   delayStartup: false,
   showTrayIcon: true,
-  experimentalFeatures: false,
   developerMode: false,
   lastUpdateCheck: null,
   settingsWindowBounds: null,
@@ -580,7 +577,6 @@ function validateSettingsUpdate(patch) {
       case 'mediaReaction':
       case 'clickToInteract':
       case 'dragBehavior':
-      case 'pettingEffects':
       case 'catRemarks':
       case 'hungerEnabled':
       case 'hungerNotify':
@@ -602,14 +598,12 @@ function validateSettingsUpdate(patch) {
       case 'limitBackgroundCpu':
       case 'delayStartup':
       case 'showTrayIcon':
-      case 'experimentalFeatures':
       case 'developerMode':
       case 'chatEnabled':
       case 'chatUseEmojis':
       case 'chatUseCatPersonality':
       case 'chatThinkingIndicator':
       case 'chatCatAnimations':
-      case 'chatMultiLanguage':
       case 'chatAutoHide':
       case 'chatBlurBackground':
       case 'soundEffects':

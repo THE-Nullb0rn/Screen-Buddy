@@ -52,13 +52,13 @@ export default function NotificationsTab({ settings = {}, saveSettingsPatch, cap
 
         <Row
           icon={Volume2}
-          label="Notification sounds"
-          hint="Play soft audio cues with companion alerts"
+          label="Chat reply sound"
+          hint="Play a sound when the cat replies in chat"
         >
           <Toggle
             checked={Boolean(settings.notificationSounds)}
             onChange={(e) => saveSettingsPatch({ notificationSounds: e.target.checked })}
-            ariaLabel="Notification sounds"
+            ariaLabel="Chat reply sound"
           />
         </Row>
 
