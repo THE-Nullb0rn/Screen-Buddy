@@ -2,7 +2,7 @@ const https = require('https')
 const fs = require('fs')
 const path = require('path')
 const os = require('os')
-const { app } = require('electron')
+const { app, net: electronNet, powerMonitor: electronPowerMonitor } = require('electron')
 
 const REPO_OWNER = 'THE-Nullb0rn'
 const REPO_NAME = 'Screen-Buddy'
@@ -16,6 +16,14 @@ const MAX_BACKOFF_MS = 24 * 60 * 60 * 1000
 const CHECK_ATTEMPT_TIMEOUT_MS = 20 * 1000
 const RETRY_DELAY_MS = 2 * 1000
 const MAX_CHECK_ATTEMPTS = 2
+const NETWORK_RETRY_DELAYS_MS = [
+  1 * 60 * 1000,
+  3 * 60 * 1000,
+  10 * 60 * 1000,
+  30 * 60 * 1000,
+]
+const ONLINE_POLL_INTERVAL_MS = 15 * 1000
+const STALE_ERROR_RETRY_MS = 60 * 1000
 
 const _testOverrides = {}
 
@@ -33,6 +41,19 @@ function _clearTestOverrides() {
   checkGeneration = 0
   activeAttemptId = 0
   attemptIdCounter = 0
+  consecutiveFailures = 0
+  networkBackoffIndex = 0
+  lastAutomaticNetworkError = false
+  lastErrorIsNetwork = false
+  lastErrorAt = 0
+  lastNetworkError = null
+  lastNetworkAttemptResult = 'error'
+  lastObservedOnline = null
+  updaterInitialized = false
+  autoCheckEnabled = true
+  settingsGetter = null
+  onCheckPersistedFn = null
+  lastDownloadedInfo = null
 }
 
 function getAppVersion() {
@@ -357,7 +378,21 @@ let activeDownloadCancellationToken = null
 let isQuittingUpdater = false
 let initialCheckTimer = null
 let periodicCheckTimer = null
+let networkRetryTimer = null
+let onlinePollTimer = null
 let consecutiveFailures = 0
+let networkBackoffIndex = 0
+let lastAutomaticNetworkError = false
+let lastErrorIsNetwork = false
+let lastErrorAt = 0
+let lastNetworkError = null
+let lastNetworkAttemptResult = 'error'
+let lastObservedOnline = null
+let updaterInitialized = false
+let autoCheckEnabled = true
+let attachedPowerMonitor = null
+let powerResumeHandler = null
+let powerUnlockHandler = null
 let lastProgressBroadcastAt = 0
 let checkGeneration = 0
 let activeAttemptId = 0
@@ -563,7 +598,7 @@ function ensureAutoUpdater() {
 
 /**
  * Log check timing to stdout.
- * Format: [updates] check source=<startup|schedule|manual> attempt=<n> ms=<elapsed> result=<available|up-to-date|no-releases|timeout|error>
+ * Format: [updates] check source=<startup|schedule|online|settings|manual> attempt=<n> ms=<elapsed> result=<available|up-to-date|no-releases|timeout|error>
  */
 function logCheckTiming(source, attempt, elapsedMs, result) {
   console.log(`[updates] check source=${source} attempt=${attempt} ms=${elapsedMs} result=${result}`)
@@ -576,27 +611,58 @@ function isNetworkOrTimeout(err, result) {
   if (result === 'timeout') return true
   if (!err) return true
   if (err.isTimeout || err.name === 'TimeoutError' || err.name === 'AbortError') return true
+  const code = typeof err.code === 'string' ? err.code.toLowerCase() : ''
   const msg = String(err.message || err || '').toLowerCase()
-  if (msg.includes('rate limit') || msg.includes('403')) return false
+  const combined = code ? `${code} ${msg}` : msg
+  if (combined.includes('rate limit') || combined.includes('403')) return false
   return (
-    msg.includes('timeout') ||
-    msg.includes('etimedout') ||
-    msg.includes('enotfound') ||
-    msg.includes('econnrefused') ||
-    msg.includes('econnreset') ||
-    msg.includes('ehostunreach') ||
-    msg.includes('enetunreach') ||
-    msg.includes('eai_again') ||
-    msg.includes('err_internet_disconnected') ||
-    msg.includes('err_name_not_resolved') ||
-    msg.includes('err_connection_refused') ||
-    msg.includes('err_connection_reset') ||
-    msg.includes('err_connection_timed_out') ||
-    msg.includes('err_timed_out') ||
-    msg.includes('network') ||
-    msg.includes('fetch failed') ||
-    msg.includes('eai_')
+    combined.includes('timeout') ||
+    combined.includes('etimedout') ||
+    combined.includes('enotfound') ||
+    combined.includes('econnrefused') ||
+    combined.includes('econnreset') ||
+    combined.includes('ehostunreach') ||
+    combined.includes('enetunreach') ||
+    combined.includes('eai_again') ||
+    combined.includes('offline') ||
+    combined.includes('err_internet_disconnected') ||
+    combined.includes('err_name_not_resolved') ||
+    combined.includes('err_connection_refused') ||
+    combined.includes('err_connection_reset') ||
+    combined.includes('err_connection_timed_out') ||
+    combined.includes('err_network_changed') ||
+    combined.includes('err_timed_out') ||
+    combined.includes('network') ||
+    combined.includes('fetch failed') ||
+    combined.includes('eai_')
   )
+}
+
+/**
+ * Extract a concise single-token/single-line network failure reason for logging.
+ */
+function getNetworkErrorReason(err, result) {
+  if (result === 'timeout' || err?.isTimeout || err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+    return 'timeout'
+  }
+  if (err && typeof err.code === 'string' && err.code.trim()) {
+    return err.code.trim()
+  }
+  const raw = String(err?.message || err || '')
+  const lower = raw.toLowerCase()
+  if (lower.includes('offline') || lower.includes('err_internet_disconnected')) return 'offline'
+  if (lower.includes('enotfound') || lower.includes('err_name_not_resolved')) return 'ENOTFOUND'
+  if (lower.includes('econnrefused') || lower.includes('err_connection_refused')) return 'ECONNREFUSED'
+  if (lower.includes('enetunreach')) return 'ENETUNREACH'
+  if (lower.includes('ehostunreach')) return 'EHOSTUNREACH'
+  if (lower.includes('eai_again')) return 'EAI_AGAIN'
+  if (lower.includes('econnreset') || lower.includes('err_connection_reset')) return 'ECONNRESET'
+  if (lower.includes('etimedout') || lower.includes('err_connection_timed_out') || lower.includes('err_timed_out') || lower.includes('timeout')) {
+    return 'timeout'
+  }
+  if (lower.includes('network') || lower.includes('fetch failed')) return 'network'
+  const clean = raw.split(/\r?\n/)[0].trim().replace(/\s+/g, '_')
+  return clean ? clean.slice(0, 80) : 'network'
 }
 
 /**
@@ -956,6 +1022,8 @@ async function runCheckFlow(source) {
 
   const mode = getCurrentMode()
   let lastError = null
+  let lastAttemptResult = 'error'
+  let lastAttemptRejected = false
 
   for (let attempt = 1; attempt <= MAX_CHECK_ATTEMPTS; attempt++) {
     if (isQuittingUpdater || thisGen !== checkGeneration) {
@@ -968,6 +1036,7 @@ async function runCheckFlow(source) {
 
     const startTime = Date.now()
     let attemptResult = 'error'
+    let attemptRejected = false
     lastError = null
 
     let timer = null
@@ -994,6 +1063,7 @@ async function runCheckFlow(source) {
       }
       attemptResult = await Promise.race([attemptPromise, timeoutPromise])
     } catch (err) {
+      attemptRejected = true
       lastError = err
       if (err?.isTimeout || err?.name === 'TimeoutError') {
         attemptResult = 'timeout'
@@ -1021,9 +1091,12 @@ async function runCheckFlow(source) {
       break
     }
 
+    lastAttemptResult = attemptResult
+    lastAttemptRejected = attemptRejected
     logCheckTiming(source, attempt, elapsed, attemptResult)
 
     if (attemptResult === 'available' || attemptResult === 'up-to-date' || attemptResult === 'no-releases') {
+      onCheckSucceeded()
       return getUpdateState()
     }
 
@@ -1048,12 +1121,31 @@ async function runCheckFlow(source) {
     return getUpdateState()
   }
 
+  const isNetworkFailure =
+    mode.engine !== 'unsupported' &&
+    (lastAttemptRejected || lastAttemptResult === 'timeout') &&
+    isNetworkOrTimeout(lastError, lastAttemptResult)
+
   consecutiveFailures++
   let reason = "Couldn't reach GitHub. Check your connection and try again."
   if (lastError) {
     const rawMsg = String(lastError.message || lastError || '').toLowerCase()
     if (rawMsg.includes('rate limit') || rawMsg.includes('403')) {
       reason = 'Update server rate limit reached. Try again later.'
+    }
+  }
+
+  lastErrorIsNetwork = isNetworkFailure
+  lastErrorAt = Date.now()
+  if (isNetworkFailure) {
+    lastNetworkError = lastError
+    lastNetworkAttemptResult = lastAttemptResult
+  }
+
+  if (source !== 'manual') {
+    lastAutomaticNetworkError = isNetworkFailure
+    if (!isNetworkFailure) {
+      stopOnlinePolling()
     }
   }
 
@@ -1064,13 +1156,22 @@ async function runCheckFlow(source) {
     bytesPerSecond: null,
   })
 
+  if (isNetworkFailure && !isQuittingUpdater && isAutoCheckEnabled()) {
+    if (source === 'startup' || source === 'schedule') {
+      scheduleNetworkRetry(lastError, lastAttemptResult)
+    }
+    if (source !== 'manual') {
+      startOnlinePolling()
+    }
+  }
+
   return getUpdateState()
 }
 
 /**
  * Check for updates (supports electron-updater on Windows/AppImage/debug feed, GitHub API on dev/.deb/.rpm).
  * Never auto-downloads updates.
- * @param {{ manual?: boolean, source?: 'startup'|'schedule'|'manual' }} [options]
+ * @param {{ manual?: boolean, source?: 'startup'|'schedule'|'online'|'settings'|'manual' }} [options]
  */
 function checkForUpdates(options = {}) {
   if (isQuittingUpdater || process.env.SCREEN_BUDDY_DISABLE_UPDATER === '1') {
@@ -1088,7 +1189,7 @@ function checkForUpdates(options = {}) {
   }
 
   let source = options?.source
-  if (source !== 'startup' && source !== 'schedule' && source !== 'manual') {
+  if (source !== 'startup' && source !== 'schedule' && source !== 'online' && source !== 'settings' && source !== 'manual') {
     source = options?.manual ? 'manual' : (options?.manual === false ? 'startup' : 'manual')
   }
 
@@ -1194,6 +1295,181 @@ function installUpdate() {
   return { ok: true }
 }
 
+function isAutoCheckEnabled() {
+  if (autoCheckEnabled === false) return false
+  const settings = typeof settingsGetter === 'function' ? settingsGetter() : null
+  if (settings && settings.autoCheckUpdates === false) return false
+  return true
+}
+
+function getIsOnline() {
+  const netMod = _testOverrides.net !== undefined ? _testOverrides.net : electronNet
+  if (!netMod) return null
+  try {
+    if (typeof netMod.isOnline === 'function') return Boolean(netMod.isOnline())
+    if (typeof netMod.online === 'boolean') return netMod.online
+  } catch (_) {
+    return null
+  }
+  return null
+}
+
+function clearNetworkRetryTimer() {
+  if (networkRetryTimer) {
+    clearTimeout(networkRetryTimer)
+    networkRetryTimer = null
+  }
+}
+
+function stopOnlinePolling() {
+  if (onlinePollTimer) {
+    clearInterval(onlinePollTimer)
+    onlinePollTimer = null
+  }
+  lastObservedOnline = null
+}
+
+function detachPowerMonitorListeners() {
+  if (!attachedPowerMonitor) return
+  try {
+    if (typeof attachedPowerMonitor.removeListener === 'function') {
+      if (powerResumeHandler) attachedPowerMonitor.removeListener('resume', powerResumeHandler)
+      if (powerUnlockHandler) attachedPowerMonitor.removeListener('unlock-screen', powerUnlockHandler)
+    } else if (typeof attachedPowerMonitor.off === 'function') {
+      if (powerResumeHandler) attachedPowerMonitor.off('resume', powerResumeHandler)
+      if (powerUnlockHandler) attachedPowerMonitor.off('unlock-screen', powerUnlockHandler)
+    }
+  } catch (_) {
+    /* ignore */
+  }
+  attachedPowerMonitor = null
+  powerResumeHandler = null
+  powerUnlockHandler = null
+}
+
+function attachPowerMonitorListeners() {
+  detachPowerMonitorListeners()
+  const pm = _testOverrides.powerMonitor !== undefined ? _testOverrides.powerMonitor : electronPowerMonitor
+  if (!pm || typeof pm.on !== 'function') return
+
+  const triggerOnlineCheck = () => {
+    if (isQuittingUpdater || !isAutoCheckEnabled() || !lastAutomaticNetworkError) return
+    const cur = ensureInitializedState()
+    if (cur.status === 'downloading' || cur.status === 'ready') return
+    checkForUpdates({ manual: false, source: 'online' })
+  }
+
+  powerResumeHandler = triggerOnlineCheck
+  powerUnlockHandler = triggerOnlineCheck
+  attachedPowerMonitor = pm
+  pm.on('resume', powerResumeHandler)
+  pm.on('unlock-screen', powerUnlockHandler)
+}
+
+function startOnlinePolling() {
+  if (isQuittingUpdater || !isAutoCheckEnabled() || !lastAutomaticNetworkError) return
+  const currentOnline = getIsOnline()
+  if (currentOnline === null) return
+
+  if (onlinePollTimer) {
+    if (currentOnline === false) {
+      lastObservedOnline = false
+    }
+    return
+  }
+
+  lastObservedOnline = currentOnline
+  const intervalMs = _testOverrides.onlinePollIntervalMs !== undefined
+    ? _testOverrides.onlinePollIntervalMs
+    : ONLINE_POLL_INTERVAL_MS
+
+  onlinePollTimer = setInterval(() => {
+    if (isQuittingUpdater || !isAutoCheckEnabled() || !lastAutomaticNetworkError) {
+      stopOnlinePolling()
+      return
+    }
+    const nowOnline = getIsOnline()
+    if (nowOnline === null) {
+      stopOnlinePolling()
+      return
+    }
+    const flippedOnline = lastObservedOnline === false && nowOnline === true
+    lastObservedOnline = nowOnline
+    if (flippedOnline) {
+      const cur = ensureInitializedState()
+      if (cur.status !== 'downloading' && cur.status !== 'ready') {
+        checkForUpdates({ manual: false, source: 'online' })
+      }
+    }
+  }, intervalMs)
+  if (onlinePollTimer.unref) onlinePollTimer.unref()
+}
+
+function onCheckSucceeded() {
+  consecutiveFailures = 0
+  networkBackoffIndex = 0
+  lastAutomaticNetworkError = false
+  lastErrorIsNetwork = false
+  lastErrorAt = 0
+  lastNetworkError = null
+  lastNetworkAttemptResult = 'error'
+  clearNetworkRetryTimer()
+  stopOnlinePolling()
+  if (updaterInitialized && !isQuittingUpdater && isAutoCheckEnabled() && !initialCheckTimer && !periodicCheckTimer) {
+    scheduleNextPeriodicCheck()
+  }
+}
+
+function scheduleNetworkRetry(err, attemptResult) {
+  clearNetworkRetryTimer()
+  if (isQuittingUpdater || !isAutoCheckEnabled()) return
+
+  const delays = Array.isArray(_testOverrides.networkRetryDelaysMs)
+    ? _testOverrides.networkRetryDelaysMs
+    : NETWORK_RETRY_DELAYS_MS
+
+  if (networkBackoffIndex >= delays.length) {
+    // Exhausted extra backoff retries (1m, 3m, 10m, 30m) — fall back to normal 6h schedule
+    scheduleNextPeriodicCheck()
+    return
+  }
+
+  const delayMs = delays[networkBackoffIndex]
+  networkBackoffIndex++
+  const retryNumber = networkBackoffIndex
+  const reason = getNetworkErrorReason(err, attemptResult)
+
+  if (periodicCheckTimer) {
+    clearTimeout(periodicCheckTimer)
+    periodicCheckTimer = null
+  }
+
+  console.log(`[updates] retry-scheduled in=${delayMs} reason=${reason} n=${retryNumber}`)
+
+  networkRetryTimer = setTimeout(async () => {
+    networkRetryTimer = null
+    if (isQuittingUpdater || !isAutoCheckEnabled()) return
+
+    const cur = ensureInitializedState()
+    if (cur.status === 'downloading' || cur.status === 'ready') return
+
+    if (inFlightCheckPromise) {
+      try {
+        await inFlightCheckPromise
+      } catch (_) {
+        /* ignore */
+      }
+      if (!isQuittingUpdater && isAutoCheckEnabled() && lastAutomaticNetworkError && !networkRetryTimer && !periodicCheckTimer) {
+        scheduleNetworkRetry(lastNetworkError, lastNetworkAttemptResult)
+      }
+      return
+    }
+
+    await checkForUpdates({ manual: false, source: 'schedule' })
+  }, delayMs)
+  if (networkRetryTimer.unref) networkRetryTimer.unref()
+}
+
 function clearSchedulerTimers() {
   if (initialCheckTimer) {
     clearTimeout(initialCheckTimer)
@@ -1203,6 +1479,8 @@ function clearSchedulerTimers() {
     clearTimeout(periodicCheckTimer)
     periodicCheckTimer = null
   }
+  clearNetworkRetryTimer()
+  stopOnlinePolling()
 }
 
 function scheduleNextPeriodicCheck() {
@@ -1210,18 +1488,19 @@ function scheduleNextPeriodicCheck() {
     clearTimeout(periodicCheckTimer)
     periodicCheckTimer = null
   }
-  const settings = typeof settingsGetter === 'function' ? settingsGetter() : null
-  if (settings?.autoCheckUpdates === false) return
+  if (isQuittingUpdater || !isAutoCheckEnabled()) return
+  if (networkRetryTimer) return
 
-  const backoffMultiplier = consecutiveFailures > 0 ? Math.pow(2, Math.min(consecutiveFailures - 1, 2)) : 1
+  const backoffMultiplier = (!lastAutomaticNetworkError && consecutiveFailures > 0)
+    ? Math.pow(2, Math.min(consecutiveFailures - 1, 2))
+    : 1
   const delayMs = _testOverrides.periodicCheckDelayMs !== undefined
     ? _testOverrides.periodicCheckDelayMs
     : Math.min(CHECK_INTERVAL_MS * backoffMultiplier, MAX_BACKOFF_MS)
 
   periodicCheckTimer = setTimeout(async () => {
     periodicCheckTimer = null
-    const latestSettings = typeof settingsGetter === 'function' ? settingsGetter() : null
-    if (latestSettings?.autoCheckUpdates !== false) {
+    if (isAutoCheckEnabled()) {
       const cur = ensureInitializedState()
       if (cur.status !== 'downloading' && cur.status !== 'ready' && cur.status !== 'checking') {
         await checkForUpdates({ manual: false, source: 'schedule' })
@@ -1237,8 +1516,7 @@ function scheduleStartupCheck() {
     clearTimeout(initialCheckTimer)
     initialCheckTimer = null
   }
-  const settings = typeof settingsGetter === 'function' ? settingsGetter() : null
-  if (settings?.autoCheckUpdates === false) return
+  if (isQuittingUpdater || !isAutoCheckEnabled()) return
 
   const delayMs = _testOverrides.initialCheckDelayMs !== undefined
     ? _testOverrides.initialCheckDelayMs
@@ -1246,8 +1524,7 @@ function scheduleStartupCheck() {
 
   initialCheckTimer = setTimeout(async () => {
     initialCheckTimer = null
-    const latestSettings = typeof settingsGetter === 'function' ? settingsGetter() : null
-    if (latestSettings?.autoCheckUpdates !== false) {
+    if (isAutoCheckEnabled()) {
       const cur = ensureInitializedState()
       if (cur.status !== 'downloading' && cur.status !== 'ready' && cur.status !== 'checking') {
         await checkForUpdates({ manual: false, source: 'startup' })
@@ -1266,30 +1543,61 @@ function initUpdater({ getSettings, broadcast, onCheckPersisted }) {
   settingsGetter = getSettings
   stateBroadcastFn = broadcast
   onCheckPersistedFn = onCheckPersisted
+  updaterInitialized = true
   ensureInitializedState()
   clearSchedulerTimers()
+  attachPowerMonitorListeners()
 
   const settings = typeof settingsGetter === 'function' ? settingsGetter() : null
-  if (settings?.autoCheckUpdates !== false) {
+  autoCheckEnabled = settings?.autoCheckUpdates !== false
+  if (autoCheckEnabled) {
     scheduleStartupCheck()
   }
 }
 
 function notifyUpdaterSettingsChanged(settings) {
-  if (!settings || settings.autoCheckUpdates === false) {
+  autoCheckEnabled = Boolean(settings && settings.autoCheckUpdates !== false)
+  if (!settings || !autoCheckEnabled) {
+    networkBackoffIndex = 0
+    lastAutomaticNetworkError = false
     clearSchedulerTimers()
     return
   }
-  if (!initialCheckTimer && !periodicCheckTimer) {
+  if (!initialCheckTimer && !periodicCheckTimer && !networkRetryTimer) {
     scheduleStartupCheck()
   }
 }
 
+/**
+ * Trigger an automatic single-flight check when Settings opens and a stale (>60s) network error is shown.
+ */
+function notifyUpdaterSettingsOpened() {
+  if (isQuittingUpdater || process.env.SCREEN_BUDDY_DISABLE_UPDATER === '1') {
+    return null
+  }
+  if (!isAutoCheckEnabled()) {
+    return null
+  }
+  const cur = ensureInitializedState()
+  if (cur.status !== 'error' || !lastErrorIsNetwork || !lastErrorAt) {
+    return null
+  }
+  const staleMs = _testOverrides.staleErrorRetryMs !== undefined
+    ? _testOverrides.staleErrorRetryMs
+    : STALE_ERROR_RETRY_MS
+  if (Date.now() - lastErrorAt <= staleMs) {
+    return null
+  }
+  return checkForUpdates({ manual: false, source: 'settings' })
+}
+
 function cleanupUpdater() {
   isQuittingUpdater = true
+  updaterInitialized = false
   checkGeneration++
   activeAttemptId = 0
   clearSchedulerTimers()
+  detachPowerMonitorListeners()
   if (activeCheckTimer) {
     clearTimeout(activeCheckTimer)
     activeCheckTimer = null
@@ -1329,6 +1637,9 @@ function _getSchedulerTimersForTest() {
   return {
     initialCheckTimer: Boolean(initialCheckTimer),
     periodicCheckTimer: Boolean(periodicCheckTimer),
+    networkRetryTimer: Boolean(networkRetryTimer),
+    onlinePollTimer: Boolean(onlinePollTimer),
+    networkBackoffIndex,
   }
 }
 
@@ -1340,6 +1651,7 @@ module.exports = {
   setUpdateState,
   initUpdater,
   notifyUpdaterSettingsChanged,
+  notifyUpdaterSettingsOpened,
   cleanupUpdater,
   compareSemver,
   normalizeVersion,

@@ -9,6 +9,7 @@ const {
   buildRestartHint,
   initUpdater,
   notifyUpdaterSettingsChanged,
+  notifyUpdaterSettingsOpened,
   cleanupUpdater,
   _setTestOverrides,
   _clearTestOverrides,
@@ -445,4 +446,488 @@ test('autoCheckUpdates: manual check always works while autoCheckUpdates is OFF'
   const state = await checkForUpdates({ manual: true, source: 'manual' })
   assert.equal(checkCalled, true, 'Manual check must execute even if autoCheckUpdates is OFF')
   assert.equal(state.status, 'up-to-date')
+})
+
+async function flushMicrotasks(iterations = 15) {
+  for (let i = 0; i < iterations; i++) {
+    await Promise.resolve()
+  }
+}
+
+test('resilience: startup check fails twice -> retry scheduled at 1 min, then 3 min, 10 min, 30 min, then 6h fallback', async (t) => {
+  t.mock.timers.enable()
+  const retryLogs = []
+  let attemptCalls = 0
+  let checkCount = 0
+
+  const origLog = console.log
+  console.log = (...args) => {
+    origLog(...args)
+    const line = args.join(' ')
+    if (line.startsWith('[updates] retry-scheduled')) {
+      retryLogs.push(line)
+    }
+  }
+
+  try {
+    _setTestOverrides({
+      retryDelayMs: 10,
+      checkTimeoutMs: 50,
+      runCheckAttempt: async (_mode, _attemptId, _gen, attempt) => {
+        attemptCalls++
+        if (attempt === 1) checkCount++
+        const err = new Error('getaddrinfo ENOTFOUND api.github.com')
+        err.code = 'ENOTFOUND'
+        throw err
+      },
+    })
+
+    initUpdater({
+      getSettings: () => ({ autoCheckUpdates: true }),
+      broadcast: () => {},
+    })
+
+    // Fire 30s startup check
+    t.mock.timers.tick(30_000)
+    await flushMicrotasks()
+    // Fire intra-check 2s retry (overridden to 10ms)
+    t.mock.timers.tick(10)
+    await flushMicrotasks()
+
+    assert.equal(checkCount, 1, 'Startup check should have run once')
+    assert.equal(attemptCalls, 2, 'Startup check should have made 2 attempts')
+    assert.equal(getUpdateState().status, 'error')
+    assert.equal(retryLogs.length, 1)
+    assert.equal(retryLogs[0], '[updates] retry-scheduled in=60000 reason=ENOTFOUND n=1')
+    assert.deepEqual(
+      {
+        networkRetryTimer: _getSchedulerTimersForTest().networkRetryTimer,
+        periodicCheckTimer: _getSchedulerTimersForTest().periodicCheckTimer,
+      },
+      { networkRetryTimer: true, periodicCheckTimer: false },
+      'Must schedule backoff retry without stacking periodic 6h timer'
+    )
+
+    // 1 min retry -> fails -> schedules 3 min (n=2)
+    t.mock.timers.tick(60_000)
+    await flushMicrotasks()
+    t.mock.timers.tick(10)
+    await flushMicrotasks()
+
+    assert.equal(checkCount, 2)
+    assert.equal(attemptCalls, 4)
+    assert.equal(retryLogs.length, 2)
+    assert.equal(retryLogs[1], '[updates] retry-scheduled in=180000 reason=ENOTFOUND n=2')
+    assert.equal(_getSchedulerTimersForTest().periodicCheckTimer, false)
+
+    // 3 min retry -> fails -> schedules 10 min (n=3)
+    t.mock.timers.tick(180_000)
+    await flushMicrotasks()
+    t.mock.timers.tick(10)
+    await flushMicrotasks()
+
+    assert.equal(checkCount, 3)
+    assert.equal(retryLogs[2], '[updates] retry-scheduled in=600000 reason=ENOTFOUND n=3')
+
+    // 10 min retry -> fails -> schedules 30 min (n=4)
+    t.mock.timers.tick(600_000)
+    await flushMicrotasks()
+    t.mock.timers.tick(10)
+    await flushMicrotasks()
+
+    assert.equal(checkCount, 4)
+    assert.equal(retryLogs[3], '[updates] retry-scheduled in=1800000 reason=ENOTFOUND n=4')
+
+    // 30 min retry -> fails -> exhausts backoff and falls back to normal 6h schedule
+    t.mock.timers.tick(1_800_000)
+    await flushMicrotasks()
+    t.mock.timers.tick(10)
+    await flushMicrotasks()
+
+    assert.equal(checkCount, 5)
+    assert.equal(retryLogs.length, 4, 'No 5th short backoff retry after 30 min')
+    assert.equal(_getSchedulerTimersForTest().networkRetryTimer, false)
+    assert.equal(_getSchedulerTimersForTest().periodicCheckTimer, true, 'Must fall back to 6h periodic schedule')
+
+    // Confirm normal 6h schedule fires at 6h (not 24h)
+    t.mock.timers.tick(6 * 60 * 60 * 1000)
+    await flushMicrotasks()
+    t.mock.timers.tick(10)
+    await flushMicrotasks()
+    assert.equal(checkCount, 6, '6h fallback periodic check should run after 6 hours')
+  } finally {
+    console.log = origLog
+  }
+})
+
+test('resilience: success resets backoff and clears error state', async (t) => {
+  t.mock.timers.enable()
+  const retryLogs = []
+  let shouldFail = true
+
+  const origLog = console.log
+  console.log = (...args) => {
+    origLog(...args)
+    const line = args.join(' ')
+    if (line.startsWith('[updates] retry-scheduled')) {
+      retryLogs.push(line)
+    }
+  }
+
+  try {
+    _setTestOverrides({
+      retryDelayMs: 10,
+      checkTimeoutMs: 50,
+      runCheckAttempt: async () => {
+        if (shouldFail) {
+          const err = new Error('connect ECONNREFUSED 1.2.3.4:443')
+          err.code = 'ECONNREFUSED'
+          throw err
+        }
+        setUpdateState({
+          status: 'up-to-date',
+          version: '0.1.5',
+          reason: null,
+        })
+        return 'up-to-date'
+      },
+    })
+
+    initUpdater({
+      getSettings: () => ({ autoCheckUpdates: true }),
+      broadcast: () => {},
+    })
+
+    // Startup fails -> n=1 (1 min)
+    t.mock.timers.tick(30_000)
+    await flushMicrotasks()
+    t.mock.timers.tick(10)
+    await flushMicrotasks()
+    assert.equal(_getSchedulerTimersForTest().networkBackoffIndex, 1)
+    assert.equal(getUpdateState().status, 'error')
+
+    // 1 min retry succeeds -> resets backoff & clears error
+    shouldFail = false
+    t.mock.timers.tick(60_000)
+    await flushMicrotasks()
+
+    assert.equal(getUpdateState().status, 'up-to-date')
+    assert.equal(getUpdateState().error, null)
+    assert.equal(_getSchedulerTimersForTest().networkBackoffIndex, 0, 'Success must reset backoff index')
+    assert.equal(_getSchedulerTimersForTest().networkRetryTimer, false)
+    assert.equal(_getSchedulerTimersForTest().periodicCheckTimer, true)
+
+    // Subsequent failure 6h later must start again at n=1 (1 min)
+    shouldFail = true
+    t.mock.timers.tick(6 * 60 * 60 * 1000)
+    await flushMicrotasks()
+    t.mock.timers.tick(10)
+    await flushMicrotasks()
+
+    assert.equal(retryLogs.length, 2)
+    assert.equal(retryLogs[1], '[updates] retry-scheduled in=60000 reason=ECONNREFUSED n=1')
+  } finally {
+    console.log = origLog
+  }
+})
+
+test('resilience: autoCheckUpdates OFF schedules nothing and cancels a pending retry and poll', async (t) => {
+  t.mock.timers.enable()
+  let checkCount = 0
+
+  _setTestOverrides({
+    retryDelayMs: 10,
+    net: { isOnline: () => false },
+    runCheckAttempt: async () => {
+      checkCount++
+      const err = new Error('ENETUNREACH')
+      err.code = 'ENETUNREACH'
+      throw err
+    },
+  })
+
+  let autoCheck = true
+  initUpdater({
+    getSettings: () => ({ autoCheckUpdates: autoCheck }),
+    broadcast: () => {},
+  })
+
+  t.mock.timers.tick(30_000)
+  await flushMicrotasks()
+  t.mock.timers.tick(10)
+  await flushMicrotasks()
+
+  assert.equal(checkCount, 2)
+  assert.equal(_getSchedulerTimersForTest().networkRetryTimer, true)
+  assert.equal(_getSchedulerTimersForTest().onlinePollTimer, true)
+
+  // Turn autoCheckUpdates OFF -> must cancel pending retry and online poll immediately
+  autoCheck = false
+  notifyUpdaterSettingsChanged({ autoCheckUpdates: false })
+
+  const timers = _getSchedulerTimersForTest()
+  assert.equal(timers.initialCheckTimer, false)
+  assert.equal(timers.periodicCheckTimer, false)
+  assert.equal(timers.networkRetryTimer, false, 'Pending retry timer must be cancelled when autoCheckUpdates turns OFF')
+  assert.equal(timers.onlinePollTimer, false, 'Online poll must be stopped when autoCheckUpdates turns OFF')
+
+  t.mock.timers.tick(120_000)
+  await flushMicrotasks()
+  assert.equal(checkCount, 2, 'No further automatic checks may run when autoCheckUpdates is OFF')
+})
+
+test('resilience: offline->online flip triggers exactly one source=online check and stops polling on success', async (t) => {
+  t.mock.timers.enable()
+  let online = false
+  const sources = []
+
+  _setTestOverrides({
+    retryDelayMs: 10,
+    net: { isOnline: () => online },
+    runCheckAttempt: async () => {
+      if (!online) {
+        const err = new Error('offline')
+        throw err
+      }
+      setUpdateState({
+        status: 'available',
+        version: '0.1.6',
+        reason: null,
+      })
+      return 'available'
+    },
+  })
+
+  const origLog = console.log
+  console.log = (...args) => {
+    origLog(...args)
+    const line = args.join(' ')
+    const m = line.match(/^\[updates\] check source=(\w+) attempt=(\d+) .* result=(\S+)/)
+    if (m) {
+      sources.push({ source: m[1], attempt: Number(m[2]), result: m[3] })
+    }
+  }
+
+  try {
+    initUpdater({
+      getSettings: () => ({ autoCheckUpdates: true }),
+      broadcast: () => {},
+    })
+
+    // Startup check fails while offline -> starts 15s poll
+    t.mock.timers.tick(30_000)
+    await flushMicrotasks()
+    t.mock.timers.tick(10)
+    await flushMicrotasks()
+
+    assert.equal(getUpdateState().status, 'error')
+    assert.equal(_getSchedulerTimersForTest().onlinePollTimer, true)
+
+    // Still offline at +15s -> no new check
+    t.mock.timers.tick(15_000)
+    await flushMicrotasks()
+    assert.equal(sources.length, 2)
+
+    // Flip to online -> next 15s poll tick triggers exactly one source=online check
+    online = true
+    t.mock.timers.tick(15_000)
+    await flushMicrotasks()
+
+    const onlineChecks = sources.filter((s) => s.source === 'online')
+    assert.equal(onlineChecks.length, 1, 'Offline->online flip must trigger exactly one source=online check')
+    assert.equal(onlineChecks[0].result, 'available')
+    assert.equal(getUpdateState().status, 'available')
+    assert.equal(getUpdateState().error, null)
+    assert.equal(_getSchedulerTimersForTest().onlinePollTimer, false, 'Polling must stop after check succeeds')
+    assert.equal(_getSchedulerTimersForTest().networkRetryTimer, false, 'Retry timer must clear after check succeeds')
+  } finally {
+    console.log = origLog
+  }
+})
+
+test('resilience: overlapping triggers (resume, unlock-screen, poll, settings open) produce one check', async (t) => {
+  t.mock.timers.enable()
+  const fakePowerMonitor = new EventEmitter()
+  let online = false
+  let inFlightCalls = 0
+  let resolveCheck = null
+  let shouldHangOnOnline = false
+
+  _setTestOverrides({
+    retryDelayMs: 10,
+    powerMonitor: fakePowerMonitor,
+    net: { isOnline: () => online },
+    runCheckAttempt: () => {
+      if (!shouldHangOnOnline) {
+        const err = new Error('EAI_AGAIN')
+        err.code = 'EAI_AGAIN'
+        return Promise.reject(err)
+      }
+      inFlightCalls++
+      return new Promise((resolve) => {
+        resolveCheck = () => {
+          setUpdateState({ status: 'up-to-date', version: '0.1.5', reason: null })
+          resolve('up-to-date')
+        }
+      })
+    },
+  })
+
+  initUpdater({
+    getSettings: () => ({ autoCheckUpdates: true }),
+    broadcast: () => {},
+  })
+
+  // Startup fails while offline
+  t.mock.timers.tick(30_000)
+  await flushMicrotasks()
+  t.mock.timers.tick(10)
+  await flushMicrotasks()
+  assert.equal(getUpdateState().status, 'error')
+
+  // Advance >60s so notifyUpdaterSettingsOpened would also be eligible (note: 1m retry also fires at 60s; test after 1m retry fails)
+  t.mock.timers.tick(60_000)
+  await flushMicrotasks()
+  t.mock.timers.tick(10)
+  await flushMicrotasks()
+
+  // Advance 61s (still < 3m retry, > 60s stale threshold)
+  t.mock.timers.tick(61_000)
+  await flushMicrotasks()
+
+  // Now flip online and fire overlapping triggers simultaneously
+  shouldHangOnOnline = true
+  online = true
+  fakePowerMonitor.emit('resume')
+  fakePowerMonitor.emit('unlock-screen')
+  t.mock.timers.tick(15_000)
+  notifyUpdaterSettingsOpened()
+  await flushMicrotasks()
+
+  assert.equal(inFlightCalls, 1, 'Overlapping resume/unlock/poll/settings triggers must produce only 1 check')
+
+  resolveCheck()
+  await flushMicrotasks()
+  assert.equal(getUpdateState().status, 'up-to-date')
+  assert.equal(_getSchedulerTimersForTest().onlinePollTimer, false)
+  assert.equal(_getSchedulerTimersForTest().networkRetryTimer, false)
+})
+
+test('resilience: Settings open triggers check only when error is network-type >60s old and autoCheckUpdates is ON', async (t) => {
+  t.mock.timers.enable()
+  let calls = 0
+  let mode = 'network-error'
+
+  _setTestOverrides({
+    initialCheckDelayMs: 60 * 60 * 1000,
+    retryDelayMs: 10,
+    runCheckAttempt: async () => {
+      calls++
+      if (mode === 'network-error') {
+        const err = new Error('ENOTFOUND')
+        err.code = 'ENOTFOUND'
+        throw err
+      }
+      if (mode === 'rate-limit') {
+        const err = new Error('GitHub rate limit reached')
+        err.statusCode = 403
+        throw err
+      }
+      setUpdateState({ status: 'up-to-date', version: '0.1.5', reason: null })
+      return 'up-to-date'
+    },
+  })
+
+  let autoCheck = true
+  initUpdater({
+    getSettings: () => ({ autoCheckUpdates: autoCheck }),
+    broadcast: () => {},
+  })
+
+  // Fail via manual check while autoCheck is ON
+  const pFail = checkForUpdates({ manual: true })
+  await flushMicrotasks()
+  t.mock.timers.tick(10)
+  await flushMicrotasks()
+  await pFail
+  assert.equal(getUpdateState().status, 'error')
+  const callsAfterFail = calls
+
+  // <= 60s: Settings open must NOT trigger
+  t.mock.timers.tick(30_000)
+  assert.equal(notifyUpdaterSettingsOpened(), null)
+  assert.equal(calls, callsAfterFail)
+
+  // > 60s with autoCheckUpdates OFF: must NOT trigger
+  t.mock.timers.tick(31_000)
+  autoCheck = false
+  notifyUpdaterSettingsChanged({ autoCheckUpdates: false })
+  assert.equal(notifyUpdaterSettingsOpened(), null)
+  assert.equal(calls, callsAfterFail)
+
+  // > 60s with autoCheckUpdates ON: must trigger 1 check and clear error
+  autoCheck = true
+  notifyUpdaterSettingsChanged({ autoCheckUpdates: true })
+  mode = 'success'
+  const pSettings = notifyUpdaterSettingsOpened()
+  assert.ok(pSettings, 'Settings open with >60s network error and autoCheckUpdates ON must trigger check')
+  await pSettings
+  assert.equal(calls, callsAfterFail + 1)
+  assert.equal(getUpdateState().status, 'up-to-date')
+
+  // Non-network error (403 rate limit) >60s: must NOT trigger
+  mode = 'rate-limit'
+  await checkForUpdates({ manual: true })
+  assert.equal(getUpdateState().status, 'error')
+  t.mock.timers.tick(65_000)
+  assert.equal(notifyUpdaterSettingsOpened(), null)
+})
+
+test('resilience: cleanupUpdater clears retry timer, online poll, and powerMonitor listeners', async (t) => {
+  t.mock.timers.enable()
+  const fakePowerMonitor = new EventEmitter()
+  let checkCount = 0
+
+  _setTestOverrides({
+    retryDelayMs: 10,
+    powerMonitor: fakePowerMonitor,
+    net: { isOnline: () => false },
+    runCheckAttempt: async () => {
+      checkCount++
+      const err = new Error('ENOTFOUND')
+      err.code = 'ENOTFOUND'
+      throw err
+    },
+  })
+
+  initUpdater({
+    getSettings: () => ({ autoCheckUpdates: true }),
+    broadcast: () => {},
+  })
+
+  t.mock.timers.tick(30_000)
+  await flushMicrotasks()
+  t.mock.timers.tick(10)
+  await flushMicrotasks()
+
+  assert.equal(_getSchedulerTimersForTest().networkRetryTimer, true)
+  assert.equal(_getSchedulerTimersForTest().onlinePollTimer, true)
+  assert.equal(fakePowerMonitor.listenerCount('resume'), 1)
+  assert.equal(fakePowerMonitor.listenerCount('unlock-screen'), 1)
+
+  cleanupUpdater()
+
+  const afterCleanup = _getSchedulerTimersForTest()
+  assert.equal(afterCleanup.initialCheckTimer, false)
+  assert.equal(afterCleanup.periodicCheckTimer, false)
+  assert.equal(afterCleanup.networkRetryTimer, false, 'cleanupUpdater must clear networkRetryTimer')
+  assert.equal(afterCleanup.onlinePollTimer, false, 'cleanupUpdater must clear onlinePollTimer')
+  assert.equal(fakePowerMonitor.listenerCount('resume'), 0, 'cleanupUpdater must remove resume listener')
+  assert.equal(fakePowerMonitor.listenerCount('unlock-screen'), 0, 'cleanupUpdater must remove unlock-screen listener')
+
+  const countAtCleanup = checkCount
+  fakePowerMonitor.emit('resume')
+  t.mock.timers.tick(120_000)
+  await flushMicrotasks()
+  assert.equal(checkCount, countAtCleanup, 'No checks may fire after cleanupUpdater')
 })

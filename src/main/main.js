@@ -79,6 +79,7 @@ const {
   getUpdateState,
   initUpdater,
   notifyUpdaterSettingsChanged,
+  notifyUpdaterSettingsOpened,
   cleanupUpdater,
 } = require('./updater')
 const {
@@ -2327,6 +2328,7 @@ function openSettingsWindow(initialTab = null) {
   if (initialTab) {
     pendingSettingsTab = initialTab
   }
+  notifyUpdaterSettingsOpened()
   if (settingsWindow && !settingsWindow.isDestroyed()) {
     if (settingsWindow.isMinimized()) settingsWindow.restore()
     settingsWindow.show()
