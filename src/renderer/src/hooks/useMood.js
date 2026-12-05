@@ -59,6 +59,7 @@ export const MOOD_EMOJIS = {
   Happy: '😊',
   Content: '🙂',
   Hungry: '🍖',
+  Thirsty: '💧',
   Sleepy: '💤',
   Lonely: '🥺',
   Annoyed: '💢',
@@ -66,6 +67,7 @@ export const MOOD_EMOJIS = {
 
 export const MOOD_REMARKS = {
   Hungry: ['so hungry...', 'is it dinner time?', 'feed me please!'],
+  Thirsty: ['so thirsty...', 'water please!', 'need a sip...'],
   Sleepy: ['so sleepy...', '*yawns*', 'need a nap...'],
   Lonely: ['pet me?', 'where did you go?', 'pay attention to me!'],
   Annoyed: ['*hisses*', 'stop that!', 'grumpy now...'],
@@ -96,6 +98,7 @@ export function moodModifiers(mood) {
 
   switch (mood) {
     case 'Hungry':
+    case 'Thirsty':
       mods.toyplay = 0
       mods.play = 0
       mods.gift = 0
@@ -146,18 +149,22 @@ export function moodModifiers(mood) {
 
 /**
  * Derives current mood label with hysteresis and priority:
- * Hungry > Sleepy > Lonely > Annoyed > Happy > Content.
+ * Hungry > Thirsty > Sleepy > Lonely > Annoyed > Happy > Content.
  */
 export function computeMoodLabel({
   isHungry,
+  isThirsty = false,
   energy,
   affection,
   isAnnoyed,
   currentMood,
 }) {
-  // 1. Hungry (hungry-waiting)
+  // 1. Hungry / Thirsty waiting
   if (isHungry) {
     return 'Hungry'
+  }
+  if (isThirsty) {
+    return 'Thirsty'
   }
 
   // 2. Sleepy (energy < 25) with 5-point hysteresis
@@ -181,14 +188,14 @@ export function computeMoodLabel({
     return 'Annoyed'
   }
 
-  // 5. Happy (affection >= 70 && energy >= 50 && !isHungry) with 5-point hysteresis
+  // 5. Happy (affection >= 70 && energy >= 50 && !isHungry && !isThirsty) with 5-point hysteresis
   const happyAffectionThreshold = currentMood === 'Happy'
     ? MOOD_CONSTANTS.THRESHOLD_HAPPY_AFFECTION - MOOD_CONSTANTS.HYSTERESIS_OFFSET
     : MOOD_CONSTANTS.THRESHOLD_HAPPY_AFFECTION
   const happyEnergyThreshold = currentMood === 'Happy'
     ? MOOD_CONSTANTS.THRESHOLD_HAPPY_ENERGY - MOOD_CONSTANTS.HYSTERESIS_OFFSET
     : MOOD_CONSTANTS.THRESHOLD_HAPPY_ENERGY
-  if (affection >= happyAffectionThreshold && energy >= happyEnergyThreshold && !isHungry) {
+  if (affection >= happyAffectionThreshold && energy >= happyEnergyThreshold && !isHungry && !isThirsty) {
     return 'Happy'
   }
 
@@ -199,6 +206,7 @@ export function computeMoodLabel({
 export function useMood({
   moodEnabled = true,
   hungerState = 'IDLE',
+  thirstState = 'IDLE',
   isSleeping = false,
   catRemarks = true,
   onTriggerRemark,
@@ -218,8 +226,9 @@ export function useMood({
   const [mood, setMood] = useState('Content')
   const [recentMoodChange, setRecentMoodChange] = useState(false)
 
-  // Derive "hungry-waiting" from hungerState
+  // Derive "hungry-waiting" / "thirsty-waiting"
   const isHungry = hungerState === 'ACTIVE'
+  const isThirsty = thirstState === 'ACTIVE'
   const hungerStat = isHungry ? 100 : 0
 
   // Refs for tracking mutable state inside timers without stale closures
@@ -509,6 +518,7 @@ export function useMood({
 
     const nextMood = computeMoodLabel({
       isHungry,
+      isThirsty,
       energy,
       affection,
       isAnnoyed,
@@ -534,7 +544,7 @@ export function useMood({
         setRecentMoodChange(false)
       }, MOOD_CONSTANTS.MOOD_CHANGE_INDICATOR_DURATION_MS)
     }
-  }, [moodEnabled, isHungry, energy, affection, isAnnoyed, isDebug, hungerStat, saveMoodState])
+  }, [moodEnabled, isHungry, isThirsty, energy, affection, isAnnoyed, isDebug, hungerStat, saveMoodState])
 
   // Cleanup on unmount
   useEffect(() => {

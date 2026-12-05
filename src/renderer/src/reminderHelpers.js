@@ -50,3 +50,36 @@ export function enqueueDueReminders(queue, currentItem, dueItems) {
   }
   return queue
 }
+
+/**
+ * Pure suspend/restore helper for an open reminder interrupted by lock/hide.
+ * Preserves the exact reminder without completing, snoozing, or marking it missed.
+ */
+export function captureInterruptedReminder(reminderState, currentItem, existingInterrupted) {
+  if (existingInterrupted) return existingInterrupted
+  if ((reminderState === 'ENTRANCE' || reminderState === 'ACTIVE') && currentItem) {
+    return { ...currentItem }
+  }
+  return null
+}
+
+/**
+ * Check whether a previously interrupted reminder can restore now and return it.
+ */
+export function takeRestorableReminder({
+  interrupted,
+  remindersEnabled = true,
+  paused = false,
+  chatState = 'idle',
+  notificationVisible = false,
+  isAsleep = false,
+  reminderState = 'IDLE_COUNTING',
+} = {}) {
+  if (!interrupted || !remindersEnabled || paused || chatState !== 'idle' || notificationVisible || isAsleep) {
+    return null
+  }
+  if (reminderState !== 'IDLE_COUNTING') {
+    return null
+  }
+  return interrupted
+}

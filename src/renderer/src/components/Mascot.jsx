@@ -4,6 +4,7 @@ import SpriteAnimator, { SPEED_FACTORS } from './SpriteAnimator'
 import animsManifest from '../assets/cat-sprite/anims/anims.json'
 import { useMood, moodModifiers, MOOD_EMOJIS } from '../hooks/useMood'
 import { isFocusReactionEligible, pickFocusReactionAnimation } from '../focusReaction'
+import { evaluateNeedEscalation, getNeedEscalationThresholds } from '../needEscalation'
 // Replace this file to change the meow.
 import meowUrl from '../assets/sounds/meow.wav'
 
@@ -86,7 +87,7 @@ const FALLBACK_HEIGHT = SPRITE_HEIGHT
 const SLEEP_AFTER_MS = 2 * 60 * 1000
 const SLEEP_CHANCE = 0.4
 
-export const ONE_SHOT_ANIMATIONS = new Set(['yawn', 'pounce', 'crouch', 'crouchpounce', 'wakeup', 'gift', 'knockoff', 'annoyed', 'sad', 'standup', 'sitdown', 'stretch', 'lookaround', 'tailflick', 'eat', 'drink'])
+export const ONE_SHOT_ANIMATIONS = new Set(['yawn', 'pounce', 'crouch', 'crouchpounce', 'jump', 'wakeup', 'gift', 'knockoff', 'annoyed', 'sad', 'standup', 'sitdown', 'stretch', 'lookaround', 'tailflick', 'eat', 'drink'])
 
 export function getAnimationDuration(name, speed = 'normal', holdMs = 800) {
   let animName = name
@@ -278,6 +279,14 @@ export default function Mascot({
   drinkSignal = 0,
   hungerLaterSignal = 0,
   hungerBehavior = 'search-food',
+  thirstState = 'IDLE',
+  onWater,
+  waterSignal = 0,
+  thirstLaterSignal = 0,
+  thirstBehavior = 'search-water',
+  activeNeedCard = null,
+  activeEscalationElapsedMs = 0,
+  fastTimings = false,
   pomodoroCelebrating = false,
   REMINDER_STATE,
   mediaPlaying = false,
@@ -314,6 +323,7 @@ export default function Mascot({
   onPetStart,
   onEatStart,
   onFeedComplete,
+  onWaterComplete,
   onLeftClickReact,
   onWakeUpClick,
   onTriggerRemark,
@@ -646,11 +656,14 @@ export default function Mascot({
   chatStateRef.current = chatState
 
   const isCareActive = pose === 'eat' || pose === 'drink' || isCareActionRef.current
-  const isHungerSit = hungerState === 'ACTIVE' && hungerBehavior === 'sit'
+  const isNeedSit =
+    (hungerState === 'ACTIVE' && hungerBehavior === 'sit') ||
+    (thirstState === 'ACTIVE' && thirstBehavior === 'sit')
   const effectiveIdlePaused = Boolean(
     rawIdlePaused &&
     !isReminder &&
     hungerState !== 'ACTIVE' &&
+    thirstState !== 'ACTIVE' &&
     !pomodoroCelebrating &&
     !dragging &&
     !isCareActive
@@ -661,12 +674,33 @@ export default function Mascot({
     pomodoroCelebrating ||
     chatState !== 'idle' ||
     notificationVisible ||
-    isHungerSit ||
+    isNeedSit ||
     isCareActive ||
     effectiveIdlePaused
   )
   const roamBlockedRef = useRef(isRoamBlocked)
   roamBlockedRef.current = isRoamBlocked
+
+  const escalationDecision = evaluateNeedEscalation({
+    activeNeed: activeNeedCard,
+    cardVisible: Boolean(activeNeedCard),
+    ignoredElapsedMs: activeEscalationElapsedMs,
+    isHidden: paused,
+    isDragging: dragging,
+    isStayPut: stayPut,
+    isAsleep: pose === 'sleep',
+    chatOpen: chatState !== 'idle',
+    higherCardBlocking: isReminder,
+    meowEnabled: settings?.needsMeowWhenIgnored !== false,
+    swatEnabled: settings?.needsSwatWhenIgnored === true,
+    fastTimings,
+  })
+  const escalationDecisionRef = useRef(escalationDecision)
+  escalationDecisionRef.current = escalationDecision
+  const escalationFollowBusyRef = useRef(false)
+  const lastEscalationCursorXRef = useRef(null)
+  const lastEscalationJumpAtRef = useRef(0)
+  const lastEscalationSwatAtRef = useRef(0)
 
   const effectiveIdlePausedRef = useRef(effectiveIdlePaused)
   effectiveIdlePausedRef.current = effectiveIdlePaused
@@ -744,6 +778,7 @@ export default function Mascot({
         cancelAnimationFrame(fallRafRef.current)
         fallRafRef.current = null
         setFalling(false)
+        window.api?.setDropFallState?.(false)
       }
       if (draggingRef.current || dragPointerDownRef.current || dragStartedRef.current || isStartingDragRef.current) {
         unbindDragPointerListenersRef.current?.()
@@ -1227,6 +1262,7 @@ export default function Mascot({
   useEffect(() => {
     if (!window.api?.on) return undefined
     const unsub = window.api.on('app:focus-changed', () => {
+      if (escalationDecisionRef.current?.canPester) return
       const now = Date.now()
       const eligible = isFocusReactionEligible(
         {
@@ -1280,6 +1316,7 @@ export default function Mascot({
   } = useMood({
     moodEnabled,
     hungerState,
+    thirstState,
     isSleeping: pose === 'sleep',
     catRemarks,
     onTriggerRemark,
@@ -1386,7 +1423,13 @@ export default function Mascot({
   }) => {
     if (token && chainTokenRef.current !== token) return
     if (gen && gen !== roamGenRef.current) return
-    if (pausedRef.current || roamBlockedRef.current) {
+    const isEscalationMove = kind === 'escalation'
+    const moveBlockedNow = pausedRef.current || (
+      isEscalationMove
+        ? (isReminderRef.current || pomodoroCelebratingRef.current || chatStateRef.current !== 'idle' || isCareActionRef.current)
+        : roamBlockedRef.current
+    )
+    if (moveBlockedNow) {
       onAbort?.('paused')
       return
     }
@@ -2053,7 +2096,7 @@ export default function Mascot({
     prevChatStateRef.current = chatState
   }, [chatState, moodHandleChatReply])
 
-  const performCareAction = useCallback((actionType, isDebugOverride = false) => {
+  const performCareAction = useCallback((actionType, isDebugOverride = false, { isThirstCare = false } = {}) => {
     if (!['eat', 'drink'].includes(actionType)) {
       console.warn(`[life] care: unknown actionType '${actionType}'`)
       return
@@ -2111,6 +2154,8 @@ export default function Mascot({
 
       if (actionType === 'eat') {
         onFeedComplete?.()
+      } else if (actionType === 'drink' && isThirstCare) {
+        onWaterComplete?.()
       }
 
       console.log(`[life] care ${actionType} end (${reason})`)
@@ -2132,10 +2177,14 @@ export default function Mascot({
         onTriggerRemark?.('Yum!')
         moodAddAffection?.(3)
       } else if (actionType === 'drink') {
-        const now = Date.now()
-        if (now - lastDrinkAffectionTimeRef.current >= 3 * 60 * 1000) {
-          lastDrinkAffectionTimeRef.current = now
-          moodAddAffection?.(2)
+        if (isThirstCare) {
+          moodAddAffection?.(3)
+        } else {
+          const now = Date.now()
+          if (now - lastDrinkAffectionTimeRef.current >= 3 * 60 * 1000) {
+            lastDrinkAffectionTimeRef.current = now
+            moodAddAffection?.(2)
+          }
         }
         onTriggerRemark?.('Cheers!')
       }
@@ -2171,7 +2220,7 @@ export default function Mascot({
     } else {
       prepareAndRun()
     }
-  }, [wakeTo, onEatStart, onFeedComplete, onTriggerRemark, moodAddAffection, catAnimationSpeed])
+  }, [wakeTo, onEatStart, onFeedComplete, onWaterComplete, onTriggerRemark, moodAddAffection, catAnimationSpeed])
   performCareActionRef.current = performCareAction
 
   const playMeow = useCallback((reason, isOverride = false) => {
@@ -2318,6 +2367,13 @@ export default function Mascot({
     }
   }, [hungerState, onFeed, performCareAction])
 
+  const handleWaterTrigger = useCallback(() => {
+    if (thirstState === 'ACTIVE') {
+      if (onWater) onWater()
+      performCareAction('drink', false, { isThirstCare: true })
+    }
+  }, [thirstState, onWater, performCareAction])
+
   const handleBuiltInLeftClick = useCallback(() => {
     lastInteractRef.current = Date.now()
     if (poseRef.current === 'sleep') {
@@ -2335,6 +2391,8 @@ export default function Mascot({
         })
       }
       onWakeUpClick?.()
+    } else if (thirstState === 'ACTIVE' && (activeNeedCard === 'thirst' || hungerState !== 'ACTIVE')) {
+      handleWaterTrigger()
     } else if (hungerState === 'ACTIVE') {
       handleFeedTrigger()
     } else {
@@ -2344,7 +2402,7 @@ export default function Mascot({
         playMeowRef.current?.('click')
       }
     }
-  }, [hungerState, handleFeedTrigger, wakeTo, onWakeUpClick, onLeftClickReact])
+  }, [hungerState, thirstState, activeNeedCard, handleFeedTrigger, handleWaterTrigger, wakeTo, onWakeUpClick, onLeftClickReact])
 
   const executeDoubleClickAction = useCallback((action) => {
     lastInteractRef.current = Date.now()
@@ -2369,6 +2427,14 @@ export default function Mascot({
       performCareAction('eat')
     }
   }, [feedSignal, performCareAction])
+
+  const prevWaterSignalRef = useRef(waterSignal)
+  useEffect(() => {
+    if (prevWaterSignalRef.current !== waterSignal) {
+      prevWaterSignalRef.current = waterSignal
+      performCareAction('drink', false, { isThirstCare: true })
+    }
+  }, [waterSignal, performCareAction])
 
   const pendingDrinkRef = useRef(false)
   const pendingDrinkTimerRef = useRef(null)
@@ -2431,21 +2497,33 @@ export default function Mascot({
     }
   }, [hungerState])
 
-  const prevHungerLaterSignalRef = useRef(hungerLaterSignal)
+  const prevThirstStateRef = useRef(thirstState)
   useEffect(() => {
-    if (prevHungerLaterSignalRef.current !== hungerLaterSignal) {
-      prevHungerLaterSignalRef.current = hungerLaterSignal
-      if (hungerLaterSignal > 0) {
-        if (Math.random() < 0.60) {
-          if (hungerLaterTimeoutRef.current) {
-            clearTimeout(hungerLaterTimeoutRef.current)
-          }
-          hungerLaterTimeoutRef.current = setTimeout(() => {
-            hungerLaterTimeoutRef.current = null
-            if (draggingRef.current || dragPointerDownRef.current) return
-            performReactionRef.current?.('sad', 'hunger_later')
-          }, 400)
+    if (prevThirstStateRef.current !== thirstState) {
+      if (thirstState === 'ACTIVE') {
+        playMeowRef.current?.('hunger')
+      }
+      prevThirstStateRef.current = thirstState
+    }
+  }, [thirstState])
+
+  const prevNeedLaterSignalsRef = useRef({ hunger: hungerLaterSignal, thirst: thirstLaterSignal })
+  useEffect(() => {
+    const prev = prevNeedLaterSignalsRef.current
+    const hungerTriggered = prev.hunger !== hungerLaterSignal && hungerLaterSignal > 0
+    const thirstTriggered = prev.thirst !== thirstLaterSignal && thirstLaterSignal > 0
+    prevNeedLaterSignalsRef.current = { hunger: hungerLaterSignal, thirst: thirstLaterSignal }
+
+    if (hungerTriggered || thirstTriggered) {
+      if (Math.random() < 0.60) {
+        if (hungerLaterTimeoutRef.current) {
+          clearTimeout(hungerLaterTimeoutRef.current)
         }
+        hungerLaterTimeoutRef.current = setTimeout(() => {
+          hungerLaterTimeoutRef.current = null
+          if (draggingRef.current || dragPointerDownRef.current) return
+          performReactionRef.current?.('sad', hungerTriggered ? 'hunger_later' : 'thirst_later')
+        }, 400)
       }
     }
     return () => {
@@ -2454,7 +2532,127 @@ export default function Mascot({
         hungerLaterTimeoutRef.current = null
       }
     }
-  }, [hungerLaterSignal])
+  }, [hungerLaterSignal, thirstLaterSignal])
+
+  // ── Ignored Hunger/Thirst escalation (meows + cursor following/jump/swat) ──
+  useEffect(() => {
+    if (!escalationDecision.canPester || !escalationDecision.meowIntervalMs) {
+      return undefined
+    }
+    playMeowRef.current?.('need_escalation')
+    const id = setInterval(() => {
+      if (!escalationDecisionRef.current?.canPester) return
+      playMeowRef.current?.('need_escalation')
+    }, escalationDecision.meowIntervalMs)
+    return () => clearInterval(id)
+  }, [escalationDecision.canPester, escalationDecision.meowIntervalMs, escalationDecision.stage])
+
+  useEffect(() => {
+    escalationFollowBusyRef.current = false
+    lastEscalationCursorXRef.current = null
+    if (!escalationDecision.canPester || !escalationDecision.canWalk) {
+      return undefined
+    }
+    const thresholds = getNeedEscalationThresholds(fastTimings)
+    let cancelled = false
+
+    const tick = async () => {
+      if (cancelled) return
+      const dec = escalationDecisionRef.current
+      if (!dec?.canPester || !dec?.canWalk) return
+      if (
+        escalationFollowBusyRef.current ||
+        walkTweenRef.current ||
+        isChainActiveRef.current ||
+        oneShotPoseRef.current ||
+        isCareActionRef.current ||
+        draggingRef.current ||
+        dragPointerDownRef.current ||
+        fallingRef.current ||
+        fallRafRef.current ||
+        pausedRef.current ||
+        stayPutRef.current ||
+        wakingUpRef.current ||
+        poseRef.current === 'sleep' ||
+        isReminderRef.current ||
+        chatStateRef.current !== 'idle' ||
+        !window.api?.getCursorOffset
+      ) {
+        return
+      }
+      const offset = await window.api.getCursorOffset().catch(() => null)
+      if (cancelled || !offset || typeof offset.x !== 'number' || typeof offset.y !== 'number') return
+      const decAfter = escalationDecisionRef.current
+      if (!decAfter?.canPester || !decAfter?.canWalk) return
+
+      const geom = displayGeometryRef.current
+      if (!geom) return
+      const relX = offset.x
+      const relY = offset.y
+      const cursorWorldX = posRef.current.x + relX
+
+      // Follow cursor horizontally only if cursor moved meaningfully since last move
+      if (
+        Math.abs(relX) >= 70 &&
+        (lastEscalationCursorXRef.current == null || Math.abs(cursorWorldX - lastEscalationCursorXRef.current) >= 140)
+      ) {
+        const targetX = clamp(cursorWorldX, geom.minCatX, geom.maxCatX)
+        if (Math.abs(targetX - posRef.current.x) >= 35) {
+          escalationFollowBusyRef.current = true
+          lastEscalationCursorXRef.current = cursorWorldX
+          ensureStandingRef.current?.(null, () => {
+            if (
+              cancelled ||
+              !escalationDecisionRef.current?.canPester ||
+              !escalationDecisionRef.current?.canWalk ||
+              pausedRef.current ||
+              stayPutRef.current
+            ) {
+              escalationFollowBusyRef.current = false
+              return
+            }
+            performMovementRef.current?.({
+              kind: 'escalation',
+              anim: 'walk',
+              distanceOrTarget: { targetX },
+              forcedDir: targetX < posRef.current.x ? 'left' : 'right',
+              speedRange: [WALK_SPEED_MIN_PX_S, WALK_SPEED_MAX_PX_S],
+              edgeMargin: MARGIN,
+              onArrive: () => {
+                ensureSittingRef.current?.(null, () => {
+                  escalationFollowBusyRef.current = false
+                })
+              },
+              onAbort: () => {
+                escalationFollowBusyRef.current = false
+              },
+            })
+          })
+          return
+        }
+      }
+
+      // Near cursor horizontally: jump if cursor is high above, else optional swat
+      if (Math.abs(relX) < 120 && postureRef.current === 'sit' && !walkTweenRef.current && !oneShotPoseRef.current) {
+        const now = Date.now()
+        if (relY < -140 && now - lastEscalationJumpAtRef.current >= thresholds.jumpCooldownMs) {
+          lastEscalationJumpAtRef.current = now
+          playOneShotRef.current?.('jump')
+        } else if (decAfter.canSwat && now - lastEscalationSwatAtRef.current >= thresholds.swatCooldownMs) {
+          lastEscalationSwatAtRef.current = now
+          chaseFlippedRef.current = null
+          facingRef.current = relX < 0 ? 'left' : 'right'
+          playOneShotRef.current?.('crouchpounce')
+        }
+      }
+    }
+
+    const id = setInterval(tick, thresholds.cursorPollMs)
+    return () => {
+      cancelled = true
+      clearInterval(id)
+    }
+  }, [escalationDecision.canPester, escalationDecision.canWalk, activeNeedCard, fastTimings])
 
   useEffect(() => {
     const checkInterval = limitBackgroundCpu ? 30000 : 15000
@@ -2677,7 +2875,7 @@ export default function Mascot({
   // ── Typing Activity Listener ──────────────────────────────────────────────
   useEffect(() => {
     const unsub = window.api.on('typing:activity', () => {
-      if (pausedRef.current || draggingRef.current || isReminder || pomodoroCelebrating) {
+      if (pausedRef.current || draggingRef.current || isReminder || pomodoroCelebrating || escalationDecisionRef.current?.canPester) {
         return
       }
       
@@ -2952,7 +3150,7 @@ export default function Mascot({
         pomodoroCelebrating,
         chatState,
         notificationVisible,
-        hungerSit: isHungerSit,
+        hungerSit: isNeedSit,
         isCareActive,
         effectiveIdlePaused: effectiveIdlePaused || Boolean(paused),
         hasActiveCall: activeCallIdRef.current != null,
@@ -3046,9 +3244,9 @@ export default function Mascot({
         later(walkOnce, 5000)
         return
       }
-      if (effectiveIdlePausedRef.current) {
+      if (effectiveIdlePausedRef.current || escalationDecisionRef.current?.canPester) {
         if (isDebugRef.current) {
-          console.log('[Mascot] Roam outcome: blocked by guard (idle paused), next attempt in 5000ms')
+          console.log('[Mascot] Roam outcome: blocked by guard (idle paused/escalation), next attempt in 5000ms')
         }
         later(walkOnce, 5000)
         return
@@ -3352,7 +3550,7 @@ export default function Mascot({
         clearTimeout(idleBehaviorTimeoutRef.current)
       }
     }
-  }, [isReminder, roamEpoch, measure, pomodoroCelebrating, chatState, notificationVisible, wakeUp, isRoamBlocked, isCareActive, effectiveIdlePaused, isHungerSit, paused])
+  }, [isReminder, roamEpoch, measure, pomodoroCelebrating, chatState, notificationVisible, wakeUp, isRoamBlocked, isCareActive, effectiveIdlePaused, isNeedSit, paused])
 
   // ── Part 2: Idle Life Scheduler (every 10–25s) ────────────────────────────
   useEffect(() => {
@@ -3374,6 +3572,7 @@ export default function Mascot({
       else if (oneShotPoseRef.current) blockReason = `oneShot is ${oneShotPoseRef.current}`
       else if (walkTweenRef.current) blockReason = 'walking/roaming'
       else if (draggingRef.current || dragPointerDownRef.current) blockReason = 'dragging'
+      else if (escalationDecisionRef.current?.canPester) blockReason = 'need escalation'
       else if (pausedRef.current || roamBlockedRef.current) blockReason = 'roam blocked'
 
       if (blockReason) {
@@ -3613,6 +3812,7 @@ export default function Mascot({
       Date.now() - lastChaseTimeRef.current < 30000 ||
       mediaPlayingRef.current ||
       hungerState === 'ACTIVE' ||
+      thirstState === 'ACTIVE' ||
       chatState !== 'idle' ||
       isReminder ||
       isCareActive
@@ -3739,6 +3939,7 @@ export default function Mascot({
   }, [
     isRoamBlocked,
     hungerState,
+    thirstState,
     chatState,
     isReminder,
     isCareActive,
@@ -3770,11 +3971,12 @@ export default function Mascot({
       Date.now() - lastChaseTimeRef.current >= 30000 &&
       !mediaPlayingRef.current &&
       hungerState !== 'ACTIVE' &&
+      thirstState !== 'ACTIVE' &&
       chatState === 'idle' &&
       !isReminder &&
       !isCareActive
     )
-  }, [mouseReaction, reduceResourceUsage, paused, isRoamBlocked, hungerState, chatState, isReminder, isCareActive])
+  }, [mouseReaction, reduceResourceUsage, paused, isRoamBlocked, hungerState, thirstState, chatState, isReminder, isCareActive])
 
   const handlePointerNearForChase = useCallback(async () => {
     if (eyeTracking || !mouseReaction || activeChaseCheckRef.current || !isChaseEligible()) return
@@ -4283,6 +4485,7 @@ export default function Mascot({
       clearTimeout(justDroppedTimeoutRef.current)
       justDroppedTimeoutRef.current = null
     }
+    window.api?.setDropFallState?.(false)
 
     roamGenRef.current += 1
     setWalkMs(0)
@@ -4464,6 +4667,7 @@ export default function Mascot({
 
     if (isFalling) {
       console.log(`[move] start source=gravity_fall from=(${Math.round(posRef.current.x)},${Math.round(posRef.current.y)}) to=(${Math.round(posRef.current.x)},${Math.round(floorY)})`)
+      window.api?.setDropFallState?.(true)
       setFalling(true)
       poseRef.current = 'fall'
       setPose('fall')
@@ -4473,6 +4677,7 @@ export default function Mascot({
       let lastTime = performance.now()
       const fallStep = (time) => {
         if (draggingRef.current || dragPointerDownRef.current || isReminder || pausedRef.current) {
+          window.api?.setDropFallState?.(false)
           setFalling(false)
           if (fallRafRef.current) cancelAnimationFrame(fallRafRef.current)
           fallRafRef.current = null
@@ -4489,6 +4694,8 @@ export default function Mascot({
 
         if (newY >= currentFloorY) {
           newY = currentFloorY
+          const rx = Math.round(posRef.current.x)
+          const ry = Math.round(newY)
           posRef.current = { x: posRef.current.x, y: newY }
           setY(newY)
           dragTargetRef.current = { ...posRef.current }
@@ -4497,11 +4704,11 @@ export default function Mascot({
           setPose('idle')
           triggerAccentRef.current('is-squash')
           setRoamEpoch((n) => n + 1)
-          if (stayPutRef.current) {
-            requestMascotWindowMode(posRef.current.x, newY)
-          } else {
-            window.api?.persistPosition?.(posRef.current.x, newY)
-          }
+          // Send final floor move before clearing drop-fall gate so Stay put still blocks post-landing moves.
+          lastSentMoveRef.current = { x: rx, y: ry }
+          window.api?.moveWindow?.(rx, ry)
+          window.api?.setDropFallState?.(false)
+          window.api?.persistPosition?.(posRef.current.x, newY)
           if (fallRafRef.current) cancelAnimationFrame(fallRafRef.current)
           fallRafRef.current = null
         } else {
@@ -5761,6 +5968,7 @@ export default function Mascot({
     notificationVisible ||
     (isReminder && reminderCatAnimation !== false) ||
     hungerState === 'ACTIVE' ||
+    thirstState === 'ACTIVE' ||
     displayPose === 'typing' ||
     displayPose === 'typingfast'
   )

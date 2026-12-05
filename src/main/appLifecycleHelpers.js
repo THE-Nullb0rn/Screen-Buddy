@@ -172,6 +172,65 @@ function shouldBlockWindowMoveWhileParked({ isParked = false, hidden = false } =
   return Boolean(isParked || hidden)
 }
 
+/**
+ * Gate `window:move` updates when Stay put is active:
+ * allows ONLY vertical gravity fall moves caused by a recent user drag-drop until landing.
+ *
+ * @param {{
+ *   isParked?: boolean,
+ *   hidden?: boolean,
+ *   isStayPut?: boolean,
+ *   isDropFall?: boolean,
+ *   moveX?: number,
+ *   moveY?: number,
+ *   lastDrop?: { catX: number, catY: number, at: number } | null,
+ *   nowMs?: number,
+ * }} params
+ * @returns {{ allowed: boolean, reason: string | null }}
+ */
+function evaluateStayPutMoveGate({
+  isParked = false,
+  hidden = false,
+  isStayPut = false,
+  isDropFall = false,
+  moveX = 0,
+  moveY = 0,
+  lastDrop = null,
+  nowMs = Date.now(),
+} = {}) {
+  if (isParked || hidden) {
+    return { allowed: false, reason: 'parked' }
+  }
+  if (!isStayPut) {
+    return { allowed: true, reason: null }
+  }
+  if (
+    isDropFall &&
+    lastDrop &&
+    Number.isFinite(lastDrop.catX) &&
+    Number.isFinite(lastDrop.catY) &&
+    Number.isFinite(moveX) &&
+    Number.isFinite(moveY) &&
+    nowMs - (lastDrop.at || 0) <= 15000 &&
+    Math.abs(Math.round(moveX) - Math.round(lastDrop.catX)) <= 2 &&
+    Math.round(moveY) >= Math.round(lastDrop.catY) - 2
+  ) {
+    return { allowed: true, reason: 'drop_fall' }
+  }
+  return { allowed: false, reason: 'stay_put' }
+}
+
+/**
+ * Dev-only fast timing switch (never enabled in packaged builds).
+ *
+ * @param {{ isPackaged?: boolean, env?: object }} [options]
+ * @returns {boolean}
+ */
+function isFastTimingsEnv({ isPackaged = false, env = process.env } = {}) {
+  if (isPackaged) return false
+  return env?.SCREEN_BUDDY_FAST_TIMINGS === '1'
+}
+
 module.exports = {
   SPECIAL_PARK_WORKSPACE,
   hasQuitFlag,
@@ -180,4 +239,6 @@ module.exports = {
   parseHyprlandLockedOutput,
   isClientOffscreen,
   shouldBlockWindowMoveWhileParked,
+  evaluateStayPutMoveGate,
+  isFastTimingsEnv,
 }

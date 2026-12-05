@@ -13,10 +13,15 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react'
 import Mascot, { NORMAL_CAT_CX, NORMAL_CAT_CY } from './components/Mascot'
-import { useHunger } from './hooks/useHunger'
+import { useNeeds } from './hooks/useHunger'
 import { useReminders, REMINDER_STATE } from './hooks/useReminders'
 import { playSound, stopActiveSounds } from './soundManager'
 import { computeEffectivePauseState } from './pauseState'
+import {
+  canShowStayPutCheckIn,
+  formatStayPutCheckInMessage,
+  getStayPutCheckInDelayMs,
+} from './needEscalation'
 
 const POMODORO_WORK_SEC = 25 * 60
 const POMODORO_BREAK_SEC = 5 * 60
@@ -44,6 +49,9 @@ const REMARKS = {
 export default function App() {
   // ── Settings ───────────────────────────────────────────────────────────────
   const [settings, setSettingsState] = useState(null)
+  const [fastTimings, setFastTimings] = useState(() => (
+    typeof process !== 'undefined' && process.env?.SCREEN_BUDDY_FAST_TIMINGS === '1'
+  ))
 
   // Fullscreen auto-pause (transient, from main process 'fullscreen:pause-state')
   const [fullscreenAutoPause, setFullscreenAutoPause] = useState(false)
@@ -100,22 +108,32 @@ export default function App() {
   const [mediaStatus, setMediaStatus] = useState({ playing: false, artist: '', title: '' })
   const [nowPlayingVisible, setNowPlayingVisible] = useState(false)
 
-  // ── Hunger state ───────────────────────────────────────────────────────────
+  // ── Hunger & Thirst needs state ────────────────────────────────────────────
   const {
     hungerState,
     showHunger,
     feedSignal,
+    thirstState,
+    showThirst,
+    waterSignal,
+    activeNeedCard,
+    activeEscalationElapsedMs,
     handleFeed,
     handleSnooze,
+    handleWater,
+    handleThirstSnooze,
     handleSleepChange,
-  } = useHunger({
+  } = useNeeds({
     settings,
     paused: autoPaused,
     isReminderActive,
     isAsleep,
+    chatState,
+    fastTimings,
   })
   const [drinkSignal, setDrinkSignal] = useState(0)
   const [hungerLaterSignal, setHungerLaterSignal] = useState(0)
+  const [thirstLaterSignal, setThirstLaterSignal] = useState(0)
 
   const isDebug = Boolean(settings?.developerMode) || (typeof process !== 'undefined' && (process.env?.SCREEN_BUDDY_DEBUG === '1' || process.env?.NODE_ENV === 'development'))
   const prevIsAsleepLogRef = useRef(false)
@@ -130,9 +148,14 @@ export default function App() {
     }
   }, [isAsleep, isDebug])
 
-  const prevShowHungerRef = useRef(false)
+  const playedInitialHungerMeowRef = useRef(false)
   useEffect(() => {
-    if (!prevShowHungerRef.current && showHunger) {
+    if (hungerState !== 'ACTIVE') {
+      playedInitialHungerMeowRef.current = false
+      return
+    }
+    if (showHunger && !playedInitialHungerMeowRef.current) {
+      playedInitialHungerMeowRef.current = true
       if (settings?.notificationsEnabled !== false) {
         playSound('meow_hungry', {
           settings,
@@ -141,8 +164,25 @@ export default function App() {
         })
       }
     }
-    prevShowHungerRef.current = showHunger
-  }, [showHunger, settings, autoPaused, isAsleep])
+  }, [hungerState, showHunger, settings, autoPaused, isAsleep])
+
+  const playedInitialThirstMeowRef = useRef(false)
+  useEffect(() => {
+    if (thirstState !== 'ACTIVE') {
+      playedInitialThirstMeowRef.current = false
+      return
+    }
+    if (showThirst && !playedInitialThirstMeowRef.current) {
+      playedInitialThirstMeowRef.current = true
+      if (settings?.notificationsEnabled !== false) {
+        playSound('meow_hungry', {
+          settings,
+          paused: autoPaused,
+          isAsleep,
+        })
+      }
+    }
+  }, [thirstState, showThirst, settings, autoPaused, isAsleep])
 
   const handleSleepChangeCombined = useCallback((sleeping) => {
     setIsAsleep(sleeping)
@@ -159,31 +199,45 @@ export default function App() {
   useEffect(() => { window.api.sendReminderState?.(reminderState) }, [reminderState])
 
   const [hungerExiting, setHungerExiting] = useState(false)
-  const hungerExitTimerRef = useRef(null)
+  const [thirstExiting, setThirstExiting] = useState(false)
+  const needExitTimersRef = useRef({ hunger: null, thirst: null })
 
-  const triggerHungerExit = useCallback(() => {
+  const triggerNeedExit = useCallback((kind) => {
+    const setExiting = kind === 'thirst' ? setThirstExiting : setHungerExiting
+    const key = kind === 'thirst' ? 'thirst' : 'hunger'
     if (settingsRef.current?.notificationAnimations === false) {
-      setHungerExiting(false)
+      setExiting(false)
       return
     }
-    setHungerExiting(true)
-    if (hungerExitTimerRef.current) clearTimeout(hungerExitTimerRef.current)
-    hungerExitTimerRef.current = setTimeout(() => {
-      setHungerExiting(false)
-      hungerExitTimerRef.current = null
+    setExiting(true)
+    if (needExitTimersRef.current[key]) clearTimeout(needExitTimersRef.current[key])
+    needExitTimersRef.current[key] = setTimeout(() => {
+      setExiting(false)
+      needExitTimersRef.current[key] = null
     }, 240)
   }, [])
 
   const handleFeedWithAnimation = useCallback(() => {
-    triggerHungerExit()
+    triggerNeedExit('hunger')
     handleFeed()
-  }, [triggerHungerExit, handleFeed])
+  }, [triggerNeedExit, handleFeed])
 
   const handleSnoozeWithAnimation = useCallback(() => {
-    triggerHungerExit()
+    triggerNeedExit('hunger')
     handleSnooze()
     setHungerLaterSignal((s) => s + 1)
-  }, [triggerHungerExit, handleSnooze])
+  }, [triggerNeedExit, handleSnooze])
+
+  const handleWaterWithAnimation = useCallback(() => {
+    triggerNeedExit('thirst')
+    handleWater()
+  }, [triggerNeedExit, handleWater])
+
+  const handleThirstSnoozeWithAnimation = useCallback(() => {
+    triggerNeedExit('thirst')
+    handleThirstSnooze()
+    setThirstLaterSignal((s) => s + 1)
+  }, [triggerNeedExit, handleThirstSnooze])
 
   const [nowPlayingExiting, setNowPlayingExiting] = useState(false)
   const nowPlayingExitTimerRef = useRef(null)
@@ -249,6 +303,7 @@ export default function App() {
   }, [dismissChatReply])
 
   const [remarkText, setRemarkText] = useState('')
+  const [remarkSource, setRemarkSource] = useState('remark') // 'remark' | 'indicator' | 'stay_put_checkin'
   const [remarkVisible, setRemarkVisible] = useState(false)
   const [remarkExiting, setRemarkExiting] = useState(false)
   const remarkDismissTimerRef = useRef(null)
@@ -268,6 +323,7 @@ export default function App() {
       setRemarkVisible(false)
       setRemarkExiting(false)
       setRemarkText('')
+      setRemarkSource('remark')
       return
     }
 
@@ -276,6 +332,7 @@ export default function App() {
       setRemarkVisible(false)
       setRemarkExiting(false)
       setRemarkText('')
+      setRemarkSource('remark')
     }, 240)
   }, [])
 
@@ -295,6 +352,7 @@ export default function App() {
     if (remarkDismissTimerRef.current) clearTimeout(remarkDismissTimerRef.current)
     if (remarkExitTimerRef.current) clearTimeout(remarkExitTimerRef.current)
 
+    setRemarkSource('remark')
     setRemarkText(text)
     setRemarkVisible(true)
     setRemarkExiting(false)
@@ -310,6 +368,7 @@ export default function App() {
     if (remarkDismissTimerRef.current) clearTimeout(remarkDismissTimerRef.current)
     if (remarkExitTimerRef.current) clearTimeout(remarkExitTimerRef.current)
 
+    setRemarkSource('indicator')
     setRemarkText(text)
     setRemarkVisible(true)
     setRemarkExiting(false)
@@ -320,13 +379,35 @@ export default function App() {
     }, 3000)
   }, [dismissRemark])
 
+  const triggerCheckInRemark = useCallback((text) => {
+    if (!text) return
+    if (remarkDismissTimerRef.current) clearTimeout(remarkDismissTimerRef.current)
+    if (remarkExitTimerRef.current) clearTimeout(remarkExitTimerRef.current)
+
+    setRemarkSource('stay_put_checkin')
+    setRemarkText(text)
+    setRemarkVisible(true)
+    setRemarkExiting(false)
+
+    // Stay put check-in auto-dismisses after ~6 seconds with no sound
+    remarkDismissTimerRef.current = setTimeout(() => {
+      dismissRemark()
+    }, 6000)
+  }, [dismissRemark])
+
   useEffect(() => {
+    const needTimers = needExitTimersRef.current
+    const nowPlayingTimer = nowPlayingExitTimerRef
+    const chatTimer = chatExitTimerRef
+    const remarkDismissTimer = remarkDismissTimerRef
+    const remarkExitTimer = remarkExitTimerRef
     return () => {
-      if (hungerExitTimerRef.current) clearTimeout(hungerExitTimerRef.current)
-      if (nowPlayingExitTimerRef.current) clearTimeout(nowPlayingExitTimerRef.current)
-      if (chatExitTimerRef.current) clearTimeout(chatExitTimerRef.current)
-      if (remarkDismissTimerRef.current) clearTimeout(remarkDismissTimerRef.current)
-      if (remarkExitTimerRef.current) clearTimeout(remarkExitTimerRef.current)
+      if (needTimers.hunger) clearTimeout(needTimers.hunger)
+      if (needTimers.thirst) clearTimeout(needTimers.thirst)
+      if (nowPlayingTimer.current) clearTimeout(nowPlayingTimer.current)
+      if (chatTimer.current) clearTimeout(chatTimer.current)
+      if (remarkDismissTimer.current) clearTimeout(remarkDismissTimer.current)
+      if (remarkExitTimer.current) clearTimeout(remarkExitTimer.current)
     }
   }, [])
 
@@ -335,6 +416,9 @@ export default function App() {
     window.api.getSettings().then((s) => {
       setSettingsState(s)
     })
+    window.api?.getFastTimings?.().then((val) => {
+      if (val) setFastTimings(true)
+    }).catch(() => {})
     const off = window.api.on('settings:updated', (s) => {
       setSettingsState(s)
     })
@@ -558,9 +642,6 @@ export default function App() {
       stopActiveSounds()
       dismissNowPlaying()
       dismissRemark()
-      if (isReminderActive) {
-        dismissReminder()
-      }
       if (chatStateRef.current !== 'idle') {
         setChatExiting(false)
         setChatState('idle')
@@ -568,7 +649,61 @@ export default function App() {
       }
     }
     prevScreenLockedEffectRef.current = screenLocked
-  }, [screenLocked, isReminderActive, dismissNowPlaying, dismissRemark, dismissReminder])
+  }, [screenLocked, dismissNowPlaying, dismissRemark])
+
+  // ── Stay put periodic check-ins (every 15-20 min; resets when Stay put turns off) ──
+  const stayPutStartedAtRef = useRef(null)
+  const stayPutCheckInGuardsRef = useRef({})
+  stayPutCheckInGuardsRef.current = {
+    stayPut,
+    hidden: autoPaused,
+    isAsleep,
+    chatState: (chatState !== 'idle' || chatExiting) ? chatState : 'idle',
+    hasActiveCard: Boolean(
+      isReminderActive ||
+      showHunger ||
+      hungerExiting ||
+      showThirst ||
+      thirstExiting ||
+      nowPlayingVisible ||
+      nowPlayingExiting ||
+      timerMode !== 'none' ||
+      activeUpdateNotice?.version ||
+      remarkVisible ||
+      remarkExiting
+    ),
+    cardsEnabled: settings?.notificationsEnabled !== false,
+  }
+
+  useEffect(() => {
+    if (!stayPut) {
+      stayPutStartedAtRef.current = null
+      return
+    }
+    stayPutStartedAtRef.current = Date.now()
+    let cancelled = false
+    let timerId = null
+
+    const scheduleNext = () => {
+      if (cancelled) return
+      const delayMs = getStayPutCheckInDelayMs(fastTimings)
+      timerId = setTimeout(() => {
+        if (cancelled) return
+        const g = stayPutCheckInGuardsRef.current
+        if (canShowStayPutCheckIn(g) && stayPutStartedAtRef.current != null) {
+          const elapsedMs = Date.now() - stayPutStartedAtRef.current
+          triggerCheckInRemark(formatStayPutCheckInMessage(elapsedMs))
+        }
+        scheduleNext()
+      }, delayMs)
+    }
+
+    scheduleNext()
+    return () => {
+      cancelled = true
+      if (timerId) clearTimeout(timerId)
+    }
+  }, [stayPut, fastTimings, triggerCheckInRemark])
 
   useEffect(() => {
     if (isDebug) {
@@ -649,9 +784,18 @@ export default function App() {
       masterCardsEnabled &&
       (showHunger || hungerExiting)
     )
-    const isStayPutRemark = remarkText === "I'll stay here" || remarkText === "Free to roam"
+    const effectiveShowThirst = Boolean(
+      masterCardsEnabled &&
+      (showThirst || thirstExiting)
+    )
+    const isStayPutRemark =
+      remarkSource === 'indicator' ||
+      remarkSource === 'stay_put_checkin' ||
+      remarkText === "I'll stay here" ||
+      remarkText === "Free to roam"
     const effectiveShowRemark = Boolean(
-      ((masterCardsEnabled && settings?.catRemarks !== false) || isStayPutRemark) &&
+      masterCardsEnabled &&
+      (settings?.catRemarks !== false || isStayPutRemark) &&
       (remarkVisible || remarkExiting) &&
       remarkText
     )
@@ -665,6 +809,7 @@ export default function App() {
       (masterCardsEnabled && settings?.reminderNotifications !== false && isReminderActive) ||
       showTimer ||
       effectiveShowHunger ||
+      effectiveShowThirst ||
       effectiveShowNowPlaying ||
       effectiveShowRemark ||
       effectiveShowUpdate ||
@@ -687,9 +832,11 @@ export default function App() {
       showReminderCard,
       reminderData,
       canSnooze: canSnooze !== false,
-      // Hunger
+      // Hunger & Thirst
       showHunger: effectiveShowHunger,
       hungerExiting,
+      showThirst: effectiveShowThirst,
+      thirstExiting,
       // Remark
       showRemark: effectiveShowRemark,
       remarkExiting,
@@ -725,9 +872,12 @@ export default function App() {
     settings?.catRemarks,
     showHunger,
     hungerExiting,
+    showThirst,
+    thirstExiting,
     remarkVisible,
     remarkExiting,
     remarkText,
+    remarkSource,
     activeUpdateNotice,
     timerMode,
     timerSeconds,
@@ -738,76 +888,6 @@ export default function App() {
     chatExiting,
     chatReply,
   ])
-
-  // ── Handle actions forwarded from the bubble renderer (BubbleApp.jsx) ─────
-  useEffect(() => {
-    const offAction = window.api.on('bubble:action', (type, payload) => {
-      if (type === 'reminder:dismiss') {
-        dismissReminder()
-      } else if (type === 'reminder:drink') {
-        console.log('[life] reminder dismissed')
-        dismissReminder()
-        setDrinkSignal((s) => s + 1)
-      } else if (type === 'reminder:snooze') {
-        snoozeReminder()
-      } else if (type === 'now-playing:dismiss') {
-        dismissNowPlaying()
-      } else if (type === 'hunger:feed') {
-        handleFeedWithAnimation()
-      } else if (type === 'hunger:later') {
-        handleSnoozeWithAnimation()
-      } else if (type === 'remark:dismiss') {
-        dismissRemark()
-      } else if (type === 'update:dismiss') {
-        setActiveUpdateNotice(null)
-      } else if (type === 'chat:send') {
-        handleChatSend(payload)
-      } else if (type === 'chat:retry') {
-        const msg = (typeof payload === 'string' && payload.trim()) ? payload.trim() : lastUserMessageRef.current
-        if (msg || lastSendHadAttachmentRef.current) handleChatSend(msg || '')
-      } else if (type === 'chat:dismiss') {
-        handleChatDismiss()
-      } else if (type === 'chat:attachment-state') {
-        if (typeof payload?.capturing === 'boolean') {
-          isCapturingAttachmentRef.current = payload.capturing
-        }
-        if (typeof payload?.hasAttachment === 'boolean') {
-          hasPendingAttachmentRef.current = payload.hasAttachment
-        }
-        if (isCapturingAttachmentRef.current || hasPendingAttachmentRef.current) {
-          if (chatInputTimerRef.current) {
-            clearTimeout(chatInputTimerRef.current)
-            chatInputTimerRef.current = null
-          }
-          if (replyDismissTimerRef.current) {
-            clearTimeout(replyDismissTimerRef.current)
-            replyDismissTimerRef.current = null
-          }
-        } else if (chatStateRef.current === 'input') {
-          resetChatInputTimer()
-        }
-      } else if (type === 'chat:activity') {
-        const hasText = typeof payload === 'boolean'
-          ? payload
-          : (payload && typeof payload.hasText === 'boolean' ? payload.hasText : undefined)
-        resetChatInputTimer(hasText)
-      } else if (type === 'chat:reply-pause') {
-        if (replyDismissTimerRef.current) {
-          clearTimeout(replyDismissTimerRef.current)
-          replyDismissTimerRef.current = null
-        }
-      } else if (type === 'chat:reply-resume') {
-        if (chatInputTimerRef.current) {
-          clearTimeout(chatInputTimerRef.current)
-          chatInputTimerRef.current = null
-        }
-        if (!isCapturingAttachmentRef.current && !hasPendingAttachmentRef.current) {
-          startReplyDismissTimer(replyDismissDurationRef.current)
-        }
-      }
-    })
-    return () => offAction()
-  }, [dismissReminder, snoozeReminder, dismissNowPlaying, handleFeedWithAnimation, handleSnoozeWithAnimation, dismissRemark, handleChatDismiss])
 
   // ── Periodic Idle Remarks (every 8-20 minutes) ────────────────────────────
   useEffect(() => {
@@ -1113,6 +1193,97 @@ export default function App() {
     })
   }, [])
 
+  // ── Handle actions forwarded from the bubble renderer (BubbleApp.jsx) ─────
+  const bubbleActionHandlersRef = useRef({})
+  bubbleActionHandlersRef.current = {
+    dismissReminder,
+    snoozeReminder,
+    dismissNowPlaying,
+    handleFeedWithAnimation,
+    handleSnoozeWithAnimation,
+    handleWaterWithAnimation,
+    handleThirstSnoozeWithAnimation,
+    dismissRemark,
+    handleChatSend,
+    handleChatDismiss,
+    resetChatInputTimer,
+    startReplyDismissTimer,
+  }
+
+  useEffect(() => {
+    const offAction = window.api.on('bubble:action', (type, payload) => {
+      const h = bubbleActionHandlersRef.current
+      if (type === 'reminder:dismiss') {
+        h.dismissReminder()
+      } else if (type === 'reminder:drink') {
+        console.log('[life] reminder dismissed')
+        h.dismissReminder()
+        setDrinkSignal((s) => s + 1)
+      } else if (type === 'reminder:snooze') {
+        h.snoozeReminder()
+      } else if (type === 'now-playing:dismiss') {
+        h.dismissNowPlaying()
+      } else if (type === 'hunger:feed') {
+        h.handleFeedWithAnimation()
+      } else if (type === 'hunger:later') {
+        h.handleSnoozeWithAnimation()
+      } else if (type === 'thirst:give') {
+        h.handleWaterWithAnimation()
+      } else if (type === 'thirst:later') {
+        h.handleThirstSnoozeWithAnimation()
+      } else if (type === 'remark:dismiss') {
+        h.dismissRemark()
+      } else if (type === 'update:dismiss') {
+        setActiveUpdateNotice(null)
+      } else if (type === 'chat:send') {
+        h.handleChatSend(payload)
+      } else if (type === 'chat:retry') {
+        const msg = (typeof payload === 'string' && payload.trim()) ? payload.trim() : lastUserMessageRef.current
+        if (msg || lastSendHadAttachmentRef.current) h.handleChatSend(msg || '')
+      } else if (type === 'chat:dismiss') {
+        h.handleChatDismiss()
+      } else if (type === 'chat:attachment-state') {
+        if (typeof payload?.capturing === 'boolean') {
+          isCapturingAttachmentRef.current = payload.capturing
+        }
+        if (typeof payload?.hasAttachment === 'boolean') {
+          hasPendingAttachmentRef.current = payload.hasAttachment
+        }
+        if (isCapturingAttachmentRef.current || hasPendingAttachmentRef.current) {
+          if (chatInputTimerRef.current) {
+            clearTimeout(chatInputTimerRef.current)
+            chatInputTimerRef.current = null
+          }
+          if (replyDismissTimerRef.current) {
+            clearTimeout(replyDismissTimerRef.current)
+            replyDismissTimerRef.current = null
+          }
+        } else if (chatStateRef.current === 'input') {
+          h.resetChatInputTimer()
+        }
+      } else if (type === 'chat:activity') {
+        const hasText = typeof payload === 'boolean'
+          ? payload
+          : (payload && typeof payload.hasText === 'boolean' ? payload.hasText : undefined)
+        h.resetChatInputTimer(hasText)
+      } else if (type === 'chat:reply-pause') {
+        if (replyDismissTimerRef.current) {
+          clearTimeout(replyDismissTimerRef.current)
+          replyDismissTimerRef.current = null
+        }
+      } else if (type === 'chat:reply-resume') {
+        if (chatInputTimerRef.current) {
+          clearTimeout(chatInputTimerRef.current)
+          chatInputTimerRef.current = null
+        }
+        if (!isCapturingAttachmentRef.current && !hasPendingAttachmentRef.current) {
+          h.startReplyDismissTimer(replyDismissDurationRef.current)
+        }
+      }
+    })
+    return () => offAction()
+  }, [])
+
   // ── Render ────────────────────────────────────────────────────────────────
   return (
     <>
@@ -1127,6 +1298,14 @@ export default function App() {
         drinkSignal={drinkSignal}
         hungerLaterSignal={hungerLaterSignal}
         hungerBehavior={settings.hungerBehavior || 'search-food'}
+        thirstState={thirstState}
+        onWater={handleWaterWithAnimation}
+        waterSignal={waterSignal}
+        thirstLaterSignal={thirstLaterSignal}
+        thirstBehavior={settings.thirstBehavior || 'search-water'}
+        activeNeedCard={activeNeedCard}
+        activeEscalationElapsedMs={activeEscalationElapsedMs}
+        fastTimings={fastTimings}
         onSleepChange={handleSleepChangeCombined}
         pomodoroCelebrating={pomodoroCelebrating}
         timerMode={timerMode}
@@ -1165,6 +1344,7 @@ export default function App() {
         onPetStart={() => playSound('purr', { settings, paused: autoPaused, isAsleep })}
         onEatStart={() => playSound('munch', { settings, paused: autoPaused, isAsleep })}
         onFeedComplete={() => playSound('meow_happy', { settings, paused: autoPaused, isAsleep })}
+        onWaterComplete={() => playSound('meow_happy', { settings, paused: autoPaused, isAsleep })}
         onLeftClickReact={() => playSound('meow_happy', { settings, paused: autoPaused, isAsleep })}
         onWakeUpClick={() => playSound('meow_happy', { settings, paused: autoPaused, isAsleep: false })}
         onTriggerRemark={triggerRemark}

@@ -9,6 +9,8 @@ import {
   Move,
   Mouse,
   Utensils,
+  Droplet,
+  Volume2,
   Bell,
   Smile,
   Moon,
@@ -77,6 +79,11 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
 
   const hungerBehaviorOptions = [
     { value: 'search-food', label: 'Look for food' },
+    { value: 'sit', label: 'Sit and wait' },
+  ]
+
+  const thirstBehaviorOptions = [
+    { value: 'search-water', label: 'Look for water' },
     { value: 'sit', label: 'Sit and wait' },
   ]
 
@@ -362,6 +369,92 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
             checked={settings.hungerPauseSleeping !== false}
             onChange={(e) => saveSettingsPatch({ hungerPauseSleeping: e.target.checked })}
             ariaLabel="Pause hunger while sleeping"
+          />
+        </Row>
+
+        <Row
+          icon={Droplet}
+          label="Enable thirst system"
+          hint="Your buddy gets thirsty over time and needs water"
+        >
+          <Toggle
+            checked={Boolean(settings.thirstEnabled)}
+            onChange={(e) => saveSettingsPatch({ thirstEnabled: e.target.checked })}
+            ariaLabel="Enable thirst system"
+          />
+        </Row>
+
+        <Row
+          icon={Droplet}
+          label="Thirst rate"
+          hint="How fast thirst levels increase"
+        >
+          <Select
+            value={settings.thirstRate || 'normal'}
+            onChange={(e) => saveSettingsPatch({ thirstRate: e.target.value })}
+            options={hungerRateOptions}
+            ariaLabel="Thirst rate"
+          />
+        </Row>
+
+        <Row
+          icon={Bell}
+          label="Notify when thirsty"
+          hint="Show a gentle thirst alert bubble"
+        >
+          <Toggle
+            checked={settings.thirstNotify !== false}
+            onChange={(e) => saveSettingsPatch({ thirstNotify: e.target.checked })}
+            ariaLabel="Notify when thirsty"
+          />
+        </Row>
+
+        <Row
+          icon={Droplet}
+          label="Behavior when thirsty"
+          hint="How your buddy acts when thirsty"
+        >
+          <Select
+            value={settings.thirstBehavior || 'search-water'}
+            onChange={(e) => saveSettingsPatch({ thirstBehavior: e.target.value })}
+            options={thirstBehaviorOptions}
+            ariaLabel="Behavior when thirsty"
+          />
+        </Row>
+
+        <Row
+          icon={Moon}
+          label="Pause thirst while sleeping"
+          hint="Do not increase thirst when the cat is sleeping"
+        >
+          <Toggle
+            checked={settings.thirstPauseSleeping !== false}
+            onChange={(e) => saveSettingsPatch({ thirstPauseSleeping: e.target.checked })}
+            ariaLabel="Pause thirst while sleeping"
+          />
+        </Row>
+
+        <Row
+          icon={Volume2}
+          label="Meow when ignored"
+          hint="Meow if a hunger or thirst card is ignored (requires Cat voice enabled)"
+        >
+          <Toggle
+            checked={settings.needsMeowWhenIgnored !== false}
+            onChange={(e) => saveSettingsPatch({ needsMeowWhenIgnored: e.target.checked })}
+            ariaLabel="Meow when ignored"
+          />
+        </Row>
+
+        <Row
+          icon={Hand}
+          label="Swat at cursor when ignored"
+          hint="Play a swat animation near the cursor when hunger or thirst is ignored"
+        >
+          <Toggle
+            checked={Boolean(settings.needsSwatWhenIgnored)}
+            onChange={(e) => saveSettingsPatch({ needsSwatWhenIgnored: e.target.checked })}
+            ariaLabel="Swat at cursor when ignored"
           />
         </Row>
       </Card>

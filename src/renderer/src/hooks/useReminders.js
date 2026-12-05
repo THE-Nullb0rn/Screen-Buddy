@@ -9,6 +9,8 @@ import {
   deleteReminderSnoozeCounts,
   applySnoozeCount,
   enqueueDueReminders,
+  captureInterruptedReminder,
+  takeRestorableReminder,
 } from '../reminderHelpers'
 
 export const REMINDER_STATE = {
@@ -80,6 +82,7 @@ export function useReminders({
   const snoozeTimesRef = useRef(new Map())
   const snoozeCountsRef = useRef(new Map())
   const missedCountRef = useRef(0)
+  const interruptedReminderRef = useRef(null)
 
   const entranceTimerRef = useRef(null)
   const exitTimerRef = useRef(null)
@@ -306,6 +309,7 @@ export function useReminders({
   useEffect(() => {
     if (!remindersEnabled) {
       queueRef.current = []
+      interruptedReminderRef.current = null
       snoozeTimesRef.current.clear()
       remainingTimesRef.current.clear()
       snoozeCountsRef.current.clear()
@@ -313,12 +317,61 @@ export function useReminders({
       if (autoDismissTimerRef.current) clearTimeout(autoDismissTimerRef.current)
       if (entranceTimerRef.current) clearTimeout(entranceTimerRef.current)
       if (exitTimerRef.current) clearTimeout(exitTimerRef.current)
+      reminderStateRef.current = REMINDER_STATE.IDLE_COUNTING
       setReminderState(REMINDER_STATE.IDLE_COUNTING)
       setCurrentReminder(null)
       currentReminderRef.current = null
       setCountdown(0)
     }
   }, [remindersEnabled])
+
+  // Suspend an open reminder card when hidden/locked and restore it on resume/unlock
+  const prevPausedForSuspendRef = useRef(paused)
+  useEffect(() => {
+    const wasPaused = prevPausedForSuspendRef.current
+    prevPausedForSuspendRef.current = paused
+
+    if (paused && !wasPaused) {
+      const suspended = captureInterruptedReminder(
+        reminderStateRef.current,
+        currentReminderRef.current,
+        interruptedReminderRef.current
+      )
+      if (suspended) {
+        interruptedReminderRef.current = suspended
+        if (autoDismissTimerRef.current) {
+          clearTimeout(autoDismissTimerRef.current)
+          autoDismissTimerRef.current = null
+        }
+        if (entranceTimerRef.current) {
+          clearTimeout(entranceTimerRef.current)
+          entranceTimerRef.current = null
+        }
+        if (exitTimerRef.current) {
+          clearTimeout(exitTimerRef.current)
+          exitTimerRef.current = null
+        }
+        reminderStateRef.current = REMINDER_STATE.IDLE_COUNTING
+        setReminderState(REMINDER_STATE.IDLE_COUNTING)
+        currentReminderRef.current = null
+        setCurrentReminder(null)
+      }
+    } else if (!paused) {
+      const restorable = takeRestorableReminder({
+        interrupted: interruptedReminderRef.current,
+        remindersEnabled: settingsRef.current?.remindersEnabled !== false,
+        paused,
+        chatState,
+        notificationVisible,
+        isAsleep,
+        reminderState: reminderStateRef.current,
+      })
+      if (restorable) {
+        interruptedReminderRef.current = null
+        startReminder(restorable)
+      }
+    }
+  }, [paused, chatState, notificationVisible, isAsleep, startReminder])
 
   // Tick interval: 1 second
   useEffect(() => {
@@ -440,7 +493,19 @@ export function useReminders({
         !isAsleepRef.current
 
       if (canStart) {
-        if (missedCountRef.current > 0) {
+        const restorable = takeRestorableReminder({
+          interrupted: interruptedReminderRef.current,
+          remindersEnabled: s.remindersEnabled !== false,
+          paused: pausedRef.current,
+          chatState: chatStateRef.current,
+          notificationVisible: notificationVisibleRef.current,
+          isAsleep: isAsleepRef.current,
+          reminderState: reminderStateRef.current,
+        })
+        if (restorable) {
+          interruptedReminderRef.current = null
+          startReminder(restorable)
+        } else if (missedCountRef.current > 0) {
           const count = missedCountRef.current
           missedCountRef.current = 0
           queueRef.current = [] // Show ONE card instead of firing all of them

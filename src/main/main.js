@@ -91,6 +91,8 @@ const {
   parseHyprlandLockedOutput,
   isClientOffscreen,
   shouldBlockWindowMoveWhileParked,
+  evaluateStayPutMoveGate,
+  isFastTimingsEnv,
 } = require('./appLifecycleHelpers')
 const {
   limitAttachmentText,
@@ -3867,6 +3869,8 @@ function registerIpcHandlers() {
   let _moveInFlight = false // true while a hyprctl process is running
   let _moveTimer = null     // setInterval handle
   let lastBlockedMoveReason = null
+  let isDropFallActive = false
+  let lastUserDragDrop = null
   const util = require('util')
   const execFile = util.promisify(require('child_process').execFile)
 
@@ -3879,11 +3883,26 @@ function registerIpcHandlers() {
   }
 
   async function flushMove() {
-    if (shouldBlockWindowMoveWhileParked({ isParked, hidden: effectivePauseState() }) || isStayPut || isShuttingDown) {
+    if (isShuttingDown || !_movePending) {
+      if (isShuttingDown) clearPendingMoveQueueFn()
+      return
+    }
+    const pendingCenterX = _movePending.x + NORMAL_CAT_CX
+    const pendingCenterY = _movePending.y + NORMAL_CAT_CY
+    const flushGate = evaluateStayPutMoveGate({
+      isParked,
+      hidden: effectivePauseState(),
+      isStayPut,
+      isDropFall: isDropFallActive,
+      moveX: pendingCenterX,
+      moveY: pendingCenterY,
+      lastDrop: lastUserDragDrop,
+    })
+    if (!flushGate.allowed) {
       clearPendingMoveQueueFn()
       return
     }
-    if (_moveInFlight || !_movePending) return
+    if (_moveInFlight) return
     const { x, y } = _movePending
     _movePending = null
     _moveInFlight = true
@@ -4130,23 +4149,31 @@ function registerIpcHandlers() {
     return getCurrentCatDisplayGeometry()
   })
 
+  ipcMain.on('window:drop-fall-state', (_event, active) => {
+    isDropFallActive = Boolean(active)
+    if (!isDropFallActive) {
+      lastUserDragDrop = null
+    }
+  })
+
   ipcMain.on('window:move', (event, x, y) => {
     lastCatBoundsRefreshTime = 0
 
-    if (shouldBlockWindowMoveWhileParked({ isParked, hidden: effectivePauseState() })) {
+    const moveGate = evaluateStayPutMoveGate({
+      isParked,
+      hidden: effectivePauseState(),
+      isStayPut,
+      isDropFall: isDropFallActive,
+      moveX: x,
+      moveY: y,
+      lastDrop: lastUserDragDrop,
+    })
+    if (!moveGate.allowed) {
       clearPendingMoveQueueFn()
-      if (lastBlockedMoveReason !== 'parked') {
-        lastBlockedMoveReason = 'parked'
-        console.log(`[main] window:move ignored: parked (catCenter=(${Math.round(Number(x))}, ${Math.round(Number(y))}))`)
-      }
-      return
-    }
-
-    if (isStayPut) {
-      clearPendingMoveQueueFn()
-      if (lastBlockedMoveReason !== 'stay_put') {
-        lastBlockedMoveReason = 'stay_put'
-        console.log(`[main] window:move ignored: stay put (catCenter=(${Math.round(Number(x))}, ${Math.round(Number(y))}))`)
+      if (lastBlockedMoveReason !== moveGate.reason) {
+        lastBlockedMoveReason = moveGate.reason
+        const label = moveGate.reason === 'stay_put' ? 'stay put' : 'parked'
+        console.log(`[main] window:move ignored: ${label} (catCenter=(${Math.round(Number(x))}, ${Math.round(Number(y))}))`)
       }
       return
     }
@@ -4239,6 +4266,8 @@ function registerIpcHandlers() {
     const modeEnteredAt = Date.now()
     const { screen } = require('electron')
     if (mode === 'drag') {
+      isDropFallActive = false
+      lastUserDragDrop = null
       bubblePositionGeneration++;
       if (bubbleFollowTrailingTimer) {
         clearTimeout(bubbleFollowTrailingTimer);
@@ -4313,6 +4342,7 @@ function registerIpcHandlers() {
       }
       return { applied: verify.applied, x: dragX, y: dragY, width, height, compositorSize: verify.compositorSize, elapsedMs: verify.elapsedMs }
     } else {
+      const wasDragMode = currentWindowMode === 'drag'
       bubblePositionGeneration++;
       mascotRepositionInProgress = true
       const isTreatment = mode === 'treatment'
@@ -4322,6 +4352,9 @@ function registerIpcHandlers() {
       const cy = isTreatment ? TREATMENT_CAT_CY : NORMAL_CAT_CY
 
       const [catX, catY] = args
+      if (!isTreatment && wasDragMode && Number.isFinite(catX) && Number.isFinite(catY)) {
+        lastUserDragDrop = { catX: Math.round(catX), catY: Math.round(catY), at: Date.now() }
+      }
       let verify = { applied: false, compositorSize: null, attempts: 0, elapsedMs: 0 }
       try {
         if (catX !== undefined && catY !== undefined) {
@@ -5179,6 +5212,13 @@ function registerIpcHandlers() {
       license,
       quitCommand: formatLinuxQuitCommand({ platform: process.platform, appImagePath: process.env.APPIMAGE }),
     }
+  })
+
+  ipcMain.handle('app:get-fast-timings', () => isFastTimingsEnv({ isPackaged: app.isPackaged, env: process.env }))
+
+  ipcMain.handle('app:quit', () => {
+    setImmediate(() => beginAppQuit('settings'))
+    return { ok: true }
   })
 
   /** Open the settings file directory in the OS file manager */

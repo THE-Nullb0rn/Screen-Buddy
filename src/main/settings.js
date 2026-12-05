@@ -305,6 +305,13 @@ const DEFAULT_SETTINGS = {
   hungerNotify: true,
   hungerBehavior: 'search-food',
   hungerPauseSleeping: true,
+  thirstEnabled: false,
+  thirstRate: 'normal',
+  thirstNotify: true,
+  thirstBehavior: 'search-water',
+  thirstPauseSleeping: true,
+  needsMeowWhenIgnored: true,
+  needsSwatWhenIgnored: false,
   moodEnabled: true,
   moodIndicator: 'hover',
 
@@ -616,6 +623,11 @@ function validateSettingsUpdate(patch) {
       case 'hungerEnabled':
       case 'hungerNotify':
       case 'hungerPauseSleeping':
+      case 'thirstEnabled':
+      case 'thirstNotify':
+      case 'thirstPauseSleeping':
+      case 'needsMeowWhenIgnored':
+      case 'needsSwatWhenIgnored':
       case 'moodEnabled':
       case 'notificationAnimations':
       case 'notificationSounds':
@@ -881,11 +893,12 @@ function validateSettingsUpdate(patch) {
         break
       }
 
-      case 'hungerRate': {
+      case 'hungerRate':
+      case 'thirstRate': {
         if (typeof value === 'string' && ['slow', 'normal', 'fast'].includes(value)) {
-          sanitized.hungerRate = value
+          sanitized[key] = value
         } else {
-          debugLog('hungerRate', 'must be slow, normal, or fast')
+          debugLog(key, 'must be slow, normal, or fast')
         }
         break
       }
@@ -897,6 +910,15 @@ function validateSettingsUpdate(patch) {
           sanitized.hungerBehavior = 'search-food'
         } else {
           debugLog('hungerBehavior', 'invalid hunger behavior')
+        }
+        break
+      }
+
+      case 'thirstBehavior': {
+        if (typeof value === 'string' && ['search-water', 'sit'].includes(value)) {
+          sanitized.thirstBehavior = value
+        } else {
+          debugLog('thirstBehavior', 'invalid thirst behavior')
         }
         break
       }

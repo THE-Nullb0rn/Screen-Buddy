@@ -1,5 +1,5 @@
 import React from 'react'
-import { Card, MasonryGrid, Row, Toggle, Slider } from '../ui'
+import { Card, MasonryGrid, Row, Toggle, Slider, Button } from '../ui'
 import { Power, Pause, RefreshCw, Volume2, Volume, MessageSquare } from 'lucide-react'
 
 export default function GeneralTab({ settings, saveSettingsPatch, capabilities }) {
@@ -11,6 +11,8 @@ export default function GeneralTab({ settings, saveSettingsPatch, capabilities }
   const [stayPut, setStayPutState] = React.useState(false)
   const isLinux = window.api?.platform === 'linux'
   const [quitCommand, setQuitCommand] = React.useState('screen-buddy --quit')
+  const [quitArmed, setQuitArmed] = React.useState(false)
+  const quitConfirmTimerRef = React.useRef(null)
 
   React.useEffect(() => {
     let mounted = true
@@ -30,8 +32,30 @@ export default function GeneralTab({ settings, saveSettingsPatch, capabilities }
     return () => {
       mounted = false
       off?.()
+      if (quitConfirmTimerRef.current) {
+        clearTimeout(quitConfirmTimerRef.current)
+        quitConfirmTimerRef.current = null
+      }
     }
   }, [isLinux])
+
+  const handleQuitClick = () => {
+    if (!quitArmed) {
+      setQuitArmed(true)
+      if (quitConfirmTimerRef.current) clearTimeout(quitConfirmTimerRef.current)
+      quitConfirmTimerRef.current = setTimeout(() => {
+        setQuitArmed(false)
+        quitConfirmTimerRef.current = null
+      }, 4000)
+      return
+    }
+    if (quitConfirmTimerRef.current) {
+      clearTimeout(quitConfirmTimerRef.current)
+      quitConfirmTimerRef.current = null
+    }
+    setQuitArmed(false)
+    window.api?.quitApp?.()
+  }
 
   const handleStayPutToggle = (checked) => {
     setStayPutState(checked)
@@ -80,11 +104,30 @@ export default function GeneralTab({ settings, saveSettingsPatch, capabilities }
             ariaLabel="Check for updates automatically"
           />
         </Row>
-        {isLinux && (
-          <p className="sb-update-note" style={{ marginTop: '8px' }}>
-            To close: use the tray, or run <code>{quitCommand}</code>
-          </p>
-        )}
+        <Row
+          icon={Power}
+          label="Quit Screen Buddy"
+          hint={
+            isLinux ? (
+              <>
+                Quit here or from the tray icon
+                <br />
+                <span>Terminal: <code>{quitCommand}</code></span>
+              </>
+            ) : (
+              'Quit here or from the tray icon'
+            )
+          }
+        >
+          <Button
+            variant="danger"
+            size="small"
+            onClick={handleQuitClick}
+            aria-label={quitArmed ? 'Confirm quit Screen Buddy' : 'Quit Screen Buddy'}
+          >
+            {quitArmed ? 'Confirm quit' : 'Quit'}
+          </Button>
+        </Row>
       </Card>
 
       <Card title="Sound Effects" icon={Volume2}>

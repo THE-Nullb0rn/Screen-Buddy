@@ -227,7 +227,7 @@ export function shouldPlayMeow({
   if (dragging || dragPointerDown) return false
   if (pose === 'typing' || pose === 'typingfast') return false
 
-  const cooldown = (reason === 'reminder' || reason === 'hunger') ? 4000 : 12000
+  const cooldown = (reason === 'reminder' || reason === 'hunger' || reason === 'need_escalation') ? 4000 : 12000
   if (nowMs - lastMeowTimeMs < cooldown) return false
 
   if (paused) return false

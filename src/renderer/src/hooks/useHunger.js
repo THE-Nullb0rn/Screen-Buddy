@@ -1,81 +1,75 @@
-// Needs hook: a future mood system will read hungerLevel (and later play/boredom) from here.
+// Needs hook: shared timer, snooze, due-order exclusivity, and ignored-escalation clock
+// for Hunger and Thirst.
 
 import { useState, useEffect, useRef, useCallback } from 'react'
+import {
+  getNeedDurationRangeSec,
+  selectActiveNeedCard,
+  evaluateNeedEscalation,
+} from '../needEscalation'
 
-const HUNGER_SNOOZE_SECONDS = 10 * 60 // 10 minutes
-
-function getRandomHungerDuration(rate = 'normal') {
-  let minMinutes = 20
-  let maxMinutes = 40
-  if (rate === 'slow') {
-    minMinutes = 40
-    maxMinutes = 80
-  } else if (rate === 'fast') {
-    minMinutes = 10
-    maxMinutes = 20
-  }
-  return Math.floor((minMinutes + Math.random() * (maxMinutes - minMinutes)) * 60)
+function getRandomNeedDuration(rate = 'normal', fastTimings = false) {
+  const { minSec, maxSec } = getNeedDurationRangeSec(rate, fastTimings)
+  return Math.floor(minSec + Math.random() * (maxSec - minSec))
 }
 
-export function useHunger({
-  settings,
+/**
+ * Shared state machine hook for a single physiological cat need (hunger or thirst).
+ */
+export function useCatNeed({
+  enabled = false,
+  rate = 'normal',
+  pauseSleeping = true,
   paused = false,
-  isReminderActive = false,
-  isAsleep: isAsleepProp = false,
+  isAsleep = false,
+  fastTimings = false,
 }) {
-  const hungerEnabled = Boolean(settings?.hungerEnabled)
-  const hungerRate = settings?.hungerRate || 'normal'
-  const hungerNotify = settings?.hungerNotify !== false
-  const hungerPauseSleeping = settings?.hungerPauseSleeping !== false
-
-  const [hungerState, setHungerState] = useState('IDLE')
-  const [totalDuration, setTotalDuration] = useState(() => getRandomHungerDuration(hungerRate))
+  const [state, setState] = useState('IDLE')
+  const [totalDuration, setTotalDuration] = useState(() => getRandomNeedDuration(rate, fastTimings))
   const [remainingSeconds, setRemainingSeconds] = useState(totalDuration)
-  const [feedSignal, setFeedSignal] = useState(0)
-  const [isAsleep, setIsAsleep] = useState(isAsleepProp)
+  const [actionSignal, setActionSignal] = useState(0)
 
-  const hungerStateRef = useRef(hungerState)
-  hungerStateRef.current = hungerState
+  const stateRef = useRef(state)
+  stateRef.current = state
 
   const isAsleepRef = useRef(isAsleep)
-  isAsleepRef.current = isAsleep
-
   useEffect(() => {
-    setIsAsleep(isAsleepProp)
-    isAsleepRef.current = isAsleepProp
-  }, [isAsleepProp])
+    isAsleepRef.current = isAsleep
+  }, [isAsleep])
 
   const pausedRef = useRef(paused)
   pausedRef.current = paused
 
-  const hungerEnabledRef = useRef(hungerEnabled)
-  const hungerRateRef = useRef(hungerRate)
-  const prevHungerRateRef = useRef(hungerRate)
-  hungerRateRef.current = hungerRate
+  const enabledRef = useRef(enabled)
+  const rateRef = useRef(rate)
+  const prevRateRef = useRef(rate)
+  rateRef.current = rate
+
+  const fastTimingsRef = useRef(fastTimings)
+  const prevFastTimingsRef = useRef(fastTimings)
+  fastTimingsRef.current = fastTimings
 
   useEffect(() => {
-    if (prevHungerRateRef.current === hungerRate) return
-    prevHungerRateRef.current = hungerRate
-    if (hungerEnabledRef.current && hungerStateRef.current === 'IDLE') {
-      const nextDuration = getRandomHungerDuration(hungerRate)
+    if (prevRateRef.current === rate && prevFastTimingsRef.current === fastTimings) return
+    prevRateRef.current = rate
+    prevFastTimingsRef.current = fastTimings
+    if (enabledRef.current && stateRef.current === 'IDLE') {
+      const nextDuration = getRandomNeedDuration(rate, fastTimings)
       setTotalDuration(nextDuration)
       setRemainingSeconds(nextDuration)
     }
-  }, [hungerRate])
+  }, [rate, fastTimings])
 
-  const hungerPauseSleepingRef = useRef(hungerPauseSleeping)
-  hungerPauseSleepingRef.current = hungerPauseSleeping
+  const pauseSleepingRef = useRef(pauseSleeping)
+  pauseSleepingRef.current = pauseSleeping
 
-  // Sleep change callback passed to Mascot
   const handleSleepChange = useCallback((asleep) => {
-    setIsAsleep(asleep)
     isAsleepRef.current = asleep
-
-    // When waking up, if countdown has already expired, activate hunger
-    if (!asleep && hungerEnabledRef.current && hungerStateRef.current === 'IDLE') {
+    if (!asleep && enabledRef.current && stateRef.current === 'IDLE') {
       setRemainingSeconds((prev) => {
         if (prev <= 0) {
-          setHungerState('ACTIVE')
+          stateRef.current = 'ACTIVE'
+          setState('ACTIVE')
           return 0
         }
         return prev
@@ -83,55 +77,52 @@ export function useHunger({
     }
   }, [])
 
-  // Feeding logic
-  const handleFeed = useCallback(() => {
-    setHungerState('IDLE')
-    const nextDuration = getRandomHungerDuration(hungerRateRef.current)
+  const handleResolve = useCallback(() => {
+    stateRef.current = 'IDLE'
+    setState('IDLE')
+    const nextDuration = getRandomNeedDuration(rateRef.current, fastTimingsRef.current)
     setTotalDuration(nextDuration)
     setRemainingSeconds(nextDuration)
-    setFeedSignal((s) => s + 1)
+    setActionSignal((s) => s + 1)
   }, [])
 
-  // Snooze logic (X button on hunger bubble)
   const handleSnooze = useCallback(() => {
-    setHungerState('IDLE')
-    setTotalDuration(HUNGER_SNOOZE_SECONDS)
-    setRemainingSeconds(HUNGER_SNOOZE_SECONDS)
+    stateRef.current = 'IDLE'
+    setState('IDLE')
+    const { snoozeSec } = getNeedDurationRangeSec(rateRef.current, fastTimingsRef.current)
+    setTotalDuration(snoozeSec)
+    setRemainingSeconds(snoozeSec)
   }, [])
 
-  // React to hungerEnabled toggle:
-  // Turning off stops countdown and resets to IDLE.
-  // Turning on starts a fresh countdown.
   useEffect(() => {
-    const wasEnabled = hungerEnabledRef.current
-    hungerEnabledRef.current = hungerEnabled
+    const wasEnabled = enabledRef.current
+    enabledRef.current = enabled
 
-    if (!hungerEnabled) {
-      setHungerState('IDLE')
+    if (!enabled) {
+      stateRef.current = 'IDLE'
+      setState('IDLE')
       setRemainingSeconds(0)
     } else if (!wasEnabled) {
-      setHungerState('IDLE')
-      const nextDuration = getRandomHungerDuration(hungerRateRef.current)
+      stateRef.current = 'IDLE'
+      setState('IDLE')
+      const nextDuration = getRandomNeedDuration(rateRef.current, fastTimingsRef.current)
       setTotalDuration(nextDuration)
       setRemainingSeconds(nextDuration)
     }
-  }, [hungerEnabled])
+  }, [enabled])
 
-  // Countdown timer tick (every 1 second)
   useEffect(() => {
     const tick = setInterval(() => {
-      if (pausedRef.current || !hungerEnabledRef.current) return
-      if (hungerStateRef.current !== 'IDLE') return
-
-      // Pause while sleeping only if hungerPauseSleeping is enabled
-      if (isAsleepRef.current && hungerPauseSleepingRef.current) return
+      if (pausedRef.current || !enabledRef.current) return
+      if (stateRef.current !== 'IDLE') return
+      if (isAsleepRef.current && pauseSleepingRef.current) return
 
       setRemainingSeconds((prev) => {
         const next = Math.max(0, prev - 1)
         if (next === 0) {
-          // Wait until wake only when pausing hunger while sleeping
-          if (!isAsleepRef.current || !hungerPauseSleepingRef.current) {
-            setHungerState('ACTIVE')
+          if (!isAsleepRef.current || !pauseSleepingRef.current) {
+            stateRef.current = 'ACTIVE'
+            setState('ACTIVE')
           }
           return 0
         }
@@ -142,33 +133,203 @@ export function useHunger({
     return () => clearInterval(tick)
   }, [])
 
-  // Calculate hungerLevel: 0 (just fed) to 1 (hungry)
-  let hungerLevel = 0
-  if (hungerEnabled) {
-    if (hungerState === 'ACTIVE') {
-      hungerLevel = 1
+  let level = 0
+  if (enabled) {
+    if (state === 'ACTIVE') {
+      level = 1
     } else if (totalDuration > 0) {
       const elapsed = Math.max(0, totalDuration - remainingSeconds)
-      hungerLevel = Math.min(1, Math.max(0, elapsed / totalDuration))
+      level = Math.min(1, Math.max(0, elapsed / totalDuration))
     }
   }
 
-  // showHunger: hunger card shows only if hunger is active, hungerNotify is on, and no reminder is active
-  const showHunger = Boolean(
-    hungerEnabled &&
-    hungerNotify &&
-    hungerState === 'ACTIVE' &&
-    !isReminderActive
-  )
-
   return {
-    hungerState,
-    hungerLevel,
-    showHunger,
-    feedSignal,
-    isAsleep,
-    handleFeed,
+    state,
+    level,
+    actionSignal,
+    handleResolve,
     handleSnooze,
     handleSleepChange,
+  }
+}
+
+/**
+ * Combined Hunger & Thirst controller with due-order exclusivity,
+ * lock-safe visibility restoration, and per-need ignored escalation timing.
+ */
+export function useNeeds({
+  settings,
+  paused = false,
+  isReminderActive = false,
+  isAsleep = false,
+  chatState = 'idle',
+  fastTimings = false,
+}) {
+  const hungerEnabled = Boolean(settings?.hungerEnabled)
+  const hungerNotify = settings?.hungerNotify !== false
+  const hunger = useCatNeed({
+    enabled: hungerEnabled,
+    rate: settings?.hungerRate || 'normal',
+    pauseSleeping: settings?.hungerPauseSleeping !== false,
+    paused,
+    isAsleep,
+    fastTimings,
+  })
+
+  const thirstEnabled = Boolean(settings?.thirstEnabled)
+  const thirstNotify = settings?.thirstNotify !== false
+  const thirst = useCatNeed({
+    enabled: thirstEnabled,
+    rate: settings?.thirstRate || 'normal',
+    pauseSleeping: settings?.thirstPauseSleeping !== false,
+    paused,
+    isAsleep,
+    fastTimings,
+  })
+
+  const [dueOrder, setDueOrder] = useState([])
+  useEffect(() => {
+    setDueOrder((prev) => {
+      let next = prev.filter((k) => (
+        (k === 'hunger' && hungerEnabled && hunger.state === 'ACTIVE') ||
+        (k === 'thirst' && thirstEnabled && thirst.state === 'ACTIVE')
+      ))
+      if (hungerEnabled && hunger.state === 'ACTIVE' && !next.includes('hunger')) {
+        next = [...next, 'hunger']
+      }
+      if (thirstEnabled && thirst.state === 'ACTIVE' && !next.includes('thirst')) {
+        next = [...next, 'thirst']
+      }
+      if (next.length === prev.length && next.every((v, idx) => v === prev[idx])) {
+        return prev
+      }
+      return next
+    })
+  }, [hungerEnabled, hunger.state, thirstEnabled, thirst.state])
+
+  const cardsEnabled = settings?.notificationsEnabled !== false
+  const hungerReady = Boolean(cardsEnabled && hungerEnabled && hungerNotify && hunger.state === 'ACTIVE')
+  const thirstReady = Boolean(cardsEnabled && thirstEnabled && thirstNotify && thirst.state === 'ACTIVE')
+
+  const activeNeedCard = selectActiveNeedCard({
+    isReminderActive,
+    paused,
+    hungerReady,
+    thirstReady,
+    dueOrder,
+  })
+
+  const showHunger = activeNeedCard === 'hunger'
+  const showThirst = activeNeedCard === 'thirst'
+
+  const [escalationElapsed, setEscalationElapsed] = useState({ hunger: 0, thirst: 0 })
+
+  const activeNeedCardRef = useRef(activeNeedCard)
+  activeNeedCardRef.current = activeNeedCard
+  const pausedRef = useRef(paused)
+  pausedRef.current = paused
+  const chatStateRef = useRef(chatState)
+  chatStateRef.current = chatState
+  const isReminderActiveRef = useRef(isReminderActive)
+  isReminderActiveRef.current = isReminderActive
+
+  // Reset per-need escalation elapsed time whenever a need returns to IDLE
+  useEffect(() => {
+    if (hunger.state !== 'ACTIVE') {
+      setEscalationElapsed((prev) => (prev.hunger === 0 ? prev : { ...prev, hunger: 0 }))
+    }
+  }, [hunger.state])
+
+  useEffect(() => {
+    if (thirst.state !== 'ACTIVE') {
+      setEscalationElapsed((prev) => (prev.thirst === 0 ? prev : { ...prev, thirst: 0 }))
+    }
+  }, [thirst.state])
+
+  // Increment ignored time only while that card is visibly displayed and unblocked
+  useEffect(() => {
+    const tick = setInterval(() => {
+      const visibleNeed = activeNeedCardRef.current
+      if (!visibleNeed) return
+      const decision = evaluateNeedEscalation({
+        activeNeed: visibleNeed,
+        cardVisible: true,
+        isHidden: pausedRef.current,
+        chatOpen: chatStateRef.current !== 'idle',
+        higherCardBlocking: isReminderActiveRef.current,
+      })
+      if (!decision.canCount) return
+      setEscalationElapsed((prev) => ({
+        ...prev,
+        [visibleNeed]: (prev[visibleNeed] || 0) + 1000,
+      }))
+    }, 1000)
+
+    return () => clearInterval(tick)
+  }, [])
+
+  const handleFeed = useCallback(() => {
+    setEscalationElapsed((prev) => ({ ...prev, hunger: 0 }))
+    hunger.handleResolve()
+  }, [hunger])
+
+  const handleHungerSnooze = useCallback(() => {
+    setEscalationElapsed((prev) => ({ ...prev, hunger: 0 }))
+    hunger.handleSnooze()
+  }, [hunger])
+
+  const handleWater = useCallback(() => {
+    setEscalationElapsed((prev) => ({ ...prev, thirst: 0 }))
+    thirst.handleResolve()
+  }, [thirst])
+
+  const handleThirstSnooze = useCallback(() => {
+    setEscalationElapsed((prev) => ({ ...prev, thirst: 0 }))
+    thirst.handleSnooze()
+  }, [thirst])
+
+  const handleSleepChange = useCallback((asleep) => {
+    hunger.handleSleepChange(asleep)
+    thirst.handleSleepChange(asleep)
+  }, [hunger, thirst])
+
+  const activeEscalationElapsedMs = activeNeedCard ? (escalationElapsed[activeNeedCard] || 0) : 0
+
+  return {
+    hungerState: hunger.state,
+    hungerLevel: hunger.level,
+    showHunger,
+    feedSignal: hunger.actionSignal,
+    thirstState: thirst.state,
+    thirstLevel: thirst.level,
+    showThirst,
+    waterSignal: thirst.actionSignal,
+    activeNeedCard,
+    activeEscalationElapsedMs,
+    isAsleep,
+    handleFeed,
+    handleSnooze: handleHungerSnooze,
+    handleWater,
+    handleThirstSnooze,
+    handleSleepChange,
+  }
+}
+
+export function useHunger({
+  settings,
+  paused = false,
+  isReminderActive = false,
+  isAsleep = false,
+}) {
+  const needs = useNeeds({ settings, paused, isReminderActive, isAsleep })
+  return {
+    hungerState: needs.hungerState,
+    hungerLevel: needs.hungerLevel,
+    showHunger: needs.showHunger,
+    feedSignal: needs.feedSignal,
+    isAsleep: needs.isAsleep,
+    handleFeed: needs.handleFeed,
+    handleSnooze: needs.handleSnooze,
+    handleSleepChange: needs.handleSleepChange,
   }
 }

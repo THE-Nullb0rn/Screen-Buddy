@@ -355,6 +355,14 @@ export default function BubbleApp() {
     window.api.bubble.action('hunger:later')
   }, [])
 
+  const handleWater = useCallback(() => {
+    window.api.bubble.action('thirst:give')
+  }, [])
+
+  const handleThirstLater = useCallback(() => {
+    window.api.bubble.action('thirst:later')
+  }, [])
+
   const handleRemarkDismiss = useCallback(() => {
     window.api.bubble.action('remark:dismiss')
   }, [])
@@ -364,6 +372,7 @@ export default function BubbleApp() {
   const isAnyExiting = !isAnimationsDisabled && Boolean(
     (cardState?.reminderState === 'EXIT') ||
     cardState?.hungerExiting ||
+    cardState?.thirstExiting ||
     cardState?.nowPlayingExiting ||
     cardState?.chatExiting ||
     cardState?.remarkExiting
@@ -434,6 +443,8 @@ export default function BubbleApp() {
     canSnooze,
     showHunger,
     hungerExiting,
+    showThirst,
+    thirstExiting,
     showTimer,
     timerMode,
     timerFormatted,
@@ -623,24 +634,43 @@ export default function BubbleApp() {
         </div>
       )}
 
-      {/* Hunger card */}
-      {(showHunger || hungerExiting) && (
-        <div className={`mascot-reminder-card mascot-hunger-card ${hungerExiting ? 'sb-card-exit' : ''}`}>
+      {/* Hunger / Thirst card (never both active together) */}
+      {[
+        (showHunger || hungerExiting) && {
+          key: 'hunger',
+          exiting: hungerExiting,
+          icon: <Utensils size={18} />,
+          title: 'Hungry!',
+          message: 'Time to eat.',
+          actionLabel: 'Feed',
+          onAction: handleFeed,
+          onLater: handleHungerLater,
+        },
+        (showThirst || thirstExiting) && {
+          key: 'thirst',
+          exiting: thirstExiting,
+          icon: <Droplet size={18} />,
+          title: 'Thirsty!',
+          message: 'Time for water.',
+          actionLabel: 'Give water',
+          onAction: handleWater,
+          onLater: handleThirstLater,
+        },
+      ].filter(Boolean).map((need) => (
+        <div key={need.key} className={`mascot-reminder-card mascot-hunger-card ${need.exiting ? 'sb-card-exit' : ''}`}>
           <div className="mascot-reminder-card__content">
-            <span className="mascot-reminder-card__icon">
-              <Utensils size={18} />
-            </span>
+            <span className="mascot-reminder-card__icon">{need.icon}</span>
             <div className="mascot-reminder-card__text-wrap">
-              <div className="mascot-reminder-card__title">Hungry!</div>
-              <div className="mascot-reminder-card__message">Time to eat.</div>
+              <div className="mascot-reminder-card__title">{need.title}</div>
+              <div className="mascot-reminder-card__message">{need.message}</div>
               <button
                 className="mascot-hunger-feed-btn"
                 onClick={(e) => {
                   e.stopPropagation()
-                  handleFeed()
+                  need.onAction()
                 }}
               >
-                Feed
+                {need.actionLabel}
               </button>
             </div>
           </div>
@@ -648,7 +678,7 @@ export default function BubbleApp() {
             className="mascot-dismiss"
             onClick={(e) => {
               e.stopPropagation()
-              handleHungerLater()
+              need.onLater()
             }}
             aria-label="Remind me later"
             title="Later"
@@ -656,7 +686,7 @@ export default function BubbleApp() {
             ✕
           </button>
         </div>
-      )}
+      ))}
 
       {/* Remark card */}
       {(showRemark || remarkExiting) && remarkText && (
