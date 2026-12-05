@@ -15,7 +15,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react'
 import Mascot, { NORMAL_CAT_CX, NORMAL_CAT_CY } from './components/Mascot'
 import { useHunger } from './hooks/useHunger'
 import { useReminders, REMINDER_STATE } from './hooks/useReminders'
-import { playSound } from './soundManager'
+import { playSound, stopActiveSounds } from './soundManager'
 import { computeEffectivePauseState } from './pauseState'
 
 const POMODORO_WORK_SEC = 25 * 60
@@ -47,8 +47,10 @@ export default function App() {
 
   // Fullscreen auto-pause (transient, from main process 'fullscreen:pause-state')
   const [fullscreenAutoPause, setFullscreenAutoPause] = useState(false)
-  // Power suspended or screen locked (from power monitor events)
-  const [powerSuspended, setPowerSuspended] = useState(false)
+  // Power suspended or screen locked (tracked separately so resume never clears lock)
+  const [systemSuspended, setSystemSuspended] = useState(false)
+  const [screenLocked, setScreenLocked] = useState(false)
+  const powerSuspended = Boolean(systemSuspended || screenLocked)
   // Stay put mode (runtime-only, stops autonomous walking)
   const [stayPut, setStayPut] = useState(false)
 
@@ -499,6 +501,10 @@ export default function App() {
       setStayPut(Boolean(isSp))
     })
 
+    window.api.getStayPut?.().then((isSp) => {
+      setStayPut(Boolean(isSp))
+    }).catch(() => {})
+
     const offStayPutBubble = window.api.on('stay-put:bubble', (msg) => {
       triggerIndicatorRemark(msg)
     })
@@ -518,11 +524,11 @@ export default function App() {
 
   // ── IPC: power monitor events ─────────────────────────────────────────────
   useEffect(() => {
-    const offSuspend = window.api.on('power:suspend', () => setPowerSuspended(true))
-    const offLock = window.api.on('power:lock-screen', () => setPowerSuspended(true))
+    const offSuspend = window.api.on('power:suspend', () => setSystemSuspended(true))
+    const offLock = window.api.on('power:lock-screen', () => setScreenLocked(true))
 
-    const offResume = window.api.on('power:resume', () => setPowerSuspended(false))
-    const offUnlock = window.api.on('power:unlock-screen', () => setPowerSuspended(false))
+    const offResume = window.api.on('power:resume', () => setSystemSuspended(false))
+    const offUnlock = window.api.on('power:unlock-screen', () => setScreenLocked(false))
     const offIdle = window.api.on('power:idle', (idle, reason) => {
       console.log(`[power] Idle transition: idle=${idle} source=${reason || 'unknown'}`)
       setIsSystemIdle(Boolean(idle))
@@ -536,6 +542,33 @@ export default function App() {
       offIdle()
     }
   }, [])
+
+  // Stop all active sounds immediately when hidden/paused; when screen locks, stop active cards too.
+  const prevAutoPausedEffectRef = useRef(false)
+  const prevScreenLockedEffectRef = useRef(false)
+  useEffect(() => {
+    if (autoPaused && !prevAutoPausedEffectRef.current) {
+      stopActiveSounds()
+    }
+    prevAutoPausedEffectRef.current = autoPaused
+  }, [autoPaused])
+
+  useEffect(() => {
+    if (screenLocked && !prevScreenLockedEffectRef.current) {
+      stopActiveSounds()
+      dismissNowPlaying()
+      dismissRemark()
+      if (isReminderActive) {
+        dismissReminder()
+      }
+      if (chatStateRef.current !== 'idle') {
+        setChatExiting(false)
+        setChatState('idle')
+        window.api?.chat?.clearAttachment?.().catch?.(() => {})
+      }
+    }
+    prevScreenLockedEffectRef.current = screenLocked
+  }, [screenLocked, isReminderActive, dismissNowPlaying, dismissRemark, dismissReminder])
 
   useEffect(() => {
     if (isDebug) {
@@ -817,8 +850,8 @@ export default function App() {
       const status = rawStatus || { playing: false, artist: '', title: '' }
       setMediaStatus(status)
 
-      if (!status.playing || !settingsRef.current?.mediaReaction) {
-        // Playback paused or stopped or mediaReaction disabled — hide the popup and cancel any active timer
+      if (!status.playing || !settingsRef.current?.mediaReaction || autoPausedRef.current) {
+        // Playback paused/stopped, mediaReaction disabled, or companion paused/locked — hide the popup and cancel any active timer
         dismissNowPlaying()
         return
       }

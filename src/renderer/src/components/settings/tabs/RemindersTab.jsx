@@ -15,7 +15,6 @@ import {
   SlidersHorizontal,
   Timer,
   RotateCcw,
-  Layers,
   MessageCircle,
 } from 'lucide-react'
 
@@ -46,7 +45,7 @@ const DEFAULT_REMINDERS_LIST = [
     name: 'Drink water',
     icon: 'Droplet',
     message: 'Stay hydrated with a sip of water.',
-    intervalMinutes: null,
+    intervalMinutes: 45,
     enabled: true,
     order: 0,
   },
@@ -56,7 +55,7 @@ const DEFAULT_REMINDERS_LIST = [
     name: 'Rest your eyes',
     icon: 'Eye',
     message: '20-20-20 rule: look 20 feet away for 20 seconds.',
-    intervalMinutes: null,
+    intervalMinutes: 20,
     enabled: true,
     order: 1,
   },
@@ -66,7 +65,7 @@ const DEFAULT_REMINDERS_LIST = [
     name: 'Movement break',
     icon: 'Footprints',
     message: 'Stand up, stretch your muscles, and take a quick walk.',
-    intervalMinutes: null,
+    intervalMinutes: 60,
     enabled: true,
     order: 2,
   },
@@ -554,17 +553,6 @@ export default function RemindersTab({ settings, saveSettingsPatch }) {
             checked={settings.reminderShowMissed !== false}
             onChange={(e) => saveSettingsPatch({ reminderShowMissed: e.target.checked })}
             ariaLabel="Show missed reminders"
-          />
-        </Row>
-        <Row
-          icon={Layers}
-          label="Group similar reminders"
-          hint="Bundle reminders scheduled around the same time"
-        >
-          <Toggle
-            checked={settings.reminderGroupSimilar !== false}
-            onChange={(e) => saveSettingsPatch({ reminderGroupSimilar: e.target.checked })}
-            ariaLabel="Group similar reminders"
           />
         </Row>
       </Card>

@@ -53,6 +53,7 @@ function _clearTestOverrides() {
   autoCheckEnabled = true
   settingsGetter = null
   onCheckPersistedFn = null
+  onBeforeInstallQuitFn = null
   lastDownloadedInfo = null
 }
 
@@ -370,6 +371,7 @@ let lastDownloadedInfo = null
 let stateBroadcastFn = null
 let settingsGetter = null
 let onCheckPersistedFn = null
+let onBeforeInstallQuitFn = null
 let autoUpdaterInstance = null
 let autoUpdaterHooksInstalled = false
 let inFlightCheckPromise = null
@@ -1289,6 +1291,13 @@ function installUpdate() {
     return { ok: false, reason: 'No downloaded update is ready to install.' }
   }
   console.log(`[updater] Calling quitAndInstall() for v${current.version || 'unknown'}`)
+  try {
+    if (typeof onBeforeInstallQuitFn === 'function') {
+      onBeforeInstallQuitFn()
+    }
+  } catch (_) {
+    /* ignore */
+  }
   setImmediate(() => {
     autoUpdaterInstance.quitAndInstall(false, true)
   })
@@ -1537,12 +1546,13 @@ function scheduleStartupCheck() {
 
 /**
  * Initialize background update scheduler (30s startup check, then every 6h).
- * @param {{ getSettings: () => any, broadcast: (state: any) => void, onCheckPersisted?: (ts: number) => void }} opts
+ * @param {{ getSettings: () => any, broadcast: (state: any) => void, onCheckPersisted?: (ts: number) => void, onBeforeInstallQuit?: () => void }} opts
  */
-function initUpdater({ getSettings, broadcast, onCheckPersisted }) {
+function initUpdater({ getSettings, broadcast, onCheckPersisted, onBeforeInstallQuit }) {
   settingsGetter = getSettings
   stateBroadcastFn = broadcast
   onCheckPersistedFn = onCheckPersisted
+  onBeforeInstallQuitFn = onBeforeInstallQuit || null
   updaterInitialized = true
   ensureInitializedState()
   clearSchedulerTimers()

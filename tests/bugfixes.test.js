@@ -12,6 +12,7 @@ const {
   getReminderSnoozeCount,
   deleteReminderSnoozeCounts,
   applySnoozeCount,
+  enqueueDueReminders,
 } = require('../src/renderer/src/reminderHelpers')
 
 const TypingDetector = require('../src/main/typing/TypingDetector')
@@ -239,48 +240,40 @@ test('FIX 4: SimulationProvider only runs in developerMode or SCREEN_BUDDY_SIMUL
   await winDetector.stop()
 })
 
-// ── FIX 6: grouped snooze counts ──────────────────────────────────────────────
+// ── Reminders: sequential queueing & independent snooze counts ───────────────
 
-test('FIX 6: grouped snooze counts propagate to children and enforce limit when children return individually', () => {
+test('reminders: due reminders queue sequentially without grouping and snooze counts track per item', () => {
+  const water = { id: 'water', name: 'Drink water' }
+  const eyeRest = { id: 'eyeRest', name: 'Rest your eyes' }
+  const movement = { id: 'movementBreak', name: 'Movement break' }
+
+  const queue = []
+  enqueueDueReminders(queue, null, [water, eyeRest])
+  assert.deepStrictEqual(queue.map((r) => r.id), ['water', 'eyeRest'])
+
+  // Active item and queued item are skipped as duplicates; new item appends cleanly
+  const first = queue.shift()
+  enqueueDueReminders(queue, first, [water, eyeRest, movement])
+  assert.deepStrictEqual(queue.map((r) => r.id), ['eyeRest', 'movementBreak'])
+
+  // Independent per-reminder snooze limits
   const counts = new Map()
-  const water = { id: 'water', name: 'Water Break' }
-  const eyeRest = { id: 'eyeRest', name: 'Eye Rest' }
-  const grouped = {
-    id: 'grouped_water_eyeRest',
-    groupedItems: [water, eyeRest],
-  }
   const maxLimit = 3
-
-  // Snooze the group N = 3 times -> limit = 3
   for (let i = 0; i < maxLimit; i++) {
-    const res = applySnoozeCount(counts, grouped, maxLimit)
+    const res = applySnoozeCount(counts, water, maxLimit)
     assert.strictEqual(res.allowed, true)
     assert.strictEqual(res.count, i + 1)
   }
-
-  assert.strictEqual(counts.get('water'), 3)
-  assert.strictEqual(counts.get('eyeRest'), 3)
-
-  // Children return individually from snooze -> limit must be enforced immediately!
   assert.strictEqual(getReminderSnoozeCount(counts, water), 3)
-  const waterSnooze = applySnoozeCount(counts, water, maxLimit)
-  assert.strictEqual(waterSnooze.allowed, false, 'water must not snooze past maxLimit after group reached limit')
-  assert.strictEqual(counts.has('water'), false, 'water count cleared only after hitting limit/no-snooze')
-  assert.strictEqual(counts.get('eyeRest'), 3, 'eyeRest count must remain intact until dismissed or fired')
+  assert.strictEqual(getReminderSnoozeCount(counts, eyeRest), 0)
 
-  const eyeSnooze = applySnoozeCount(counts, eyeRest, maxLimit)
-  assert.strictEqual(eyeSnooze.allowed, false, 'eyeRest must also enforce limit')
+  const blocked = applySnoozeCount(counts, water, maxLimit)
+  assert.strictEqual(blocked.allowed, false)
+  assert.strictEqual(counts.has('water'), false)
 
-  // Partial snooze then child returning + re-grouping evaluates MAX across children
-  const counts2 = new Map()
-  assert.deepStrictEqual(applySnoozeCount(counts2, grouped, maxLimit), { allowed: true, count: 1 })
-  // water snoozed individually once more -> water=2, eyeRest=1
-  assert.deepStrictEqual(applySnoozeCount(counts2, water, maxLimit), { allowed: true, count: 2 })
-  assert.strictEqual(getReminderSnoozeCount(counts2, grouped), 2, 'group evaluates MAX among children')
-  // Dismissing water deletes only water
-  deleteReminderSnoozeCounts(counts2, water)
-  assert.strictEqual(counts2.has('water'), false)
-  assert.strictEqual(counts2.get('eyeRest'), 1)
+  assert.deepStrictEqual(applySnoozeCount(counts, eyeRest, maxLimit), { allowed: true, count: 1 })
+  deleteReminderSnoozeCounts(counts, eyeRest)
+  assert.strictEqual(counts.has('eyeRest'), false)
 })
 
 // ── FIX 10: idle-pause block reason keeps sleep ───────────────────────────────

@@ -17,13 +17,17 @@
 
 'use strict'
 
-const { spawn } = require('child_process')
+const { spawn, execFile } = require('child_process')
 
 // How long to wait before retrying when playerctl exits (no player found)
 const RETRY_DELAY_MS = 5000
+// Periodic verification while playing on Linux so exited players don't leave playing=true
+const RECHECK_INTERVAL_MS = 10000
 
 let childProcess = null
 let retryTimer = null
+let statusRecheckTimer = null
+let statusRecheckInFlight = false
 let callback = null
 let stopped = false
 
@@ -34,10 +38,18 @@ let lastState = { playing: false, artist: '', title: '' }
  * Parse a single line of playerctl output.
  * Expected format: "status||artist||title"
  * where status is "Playing", "Paused", or "Stopped".
+ * A blank line (emitted by `playerctl --follow` when a player vanishes) resets playback to stopped.
  */
 function parseLine(line) {
+  if (typeof line !== 'string') return null
   const trimmed = line.trim()
-  if (!trimmed) return null
+  if (!trimmed) {
+    return {
+      playing: false,
+      artist: '',
+      title: '',
+    }
+  }
 
   const parts = trimmed.split('||')
   if (parts.length < 3) return null
@@ -50,6 +62,47 @@ function parseLine(line) {
     playing: status === 'Playing',
     artist: artist || '',
     title: title || '',
+  }
+}
+
+/**
+ * Check whether `playerctl -a status` stdout reports at least one playing player.
+ * @param {string} stdout
+ * @returns {boolean}
+ */
+function hasPlayingStatus(stdout) {
+  if (typeof stdout !== 'string') return false
+  return stdout
+    .split(/\r?\n/)
+    .some((line) => line.trim() === 'Playing')
+}
+
+function stopStatusRecheck() {
+  if (statusRecheckTimer) {
+    clearInterval(statusRecheckTimer)
+    statusRecheckTimer = null
+  }
+  statusRecheckInFlight = false
+}
+
+function ensureStatusRecheck() {
+  if (stopped || process.platform !== 'linux' || !lastState.playing || statusRecheckTimer) {
+    return
+  }
+  statusRecheckTimer = setInterval(() => {
+    if (stopped || !lastState.playing || statusRecheckInFlight) return
+    statusRecheckInFlight = true
+    execFile('playerctl', ['-a', 'status'], { timeout: 3000 }, (err, stdout) => {
+      statusRecheckInFlight = false
+      if (stopped || !lastState.playing) return
+      if (err || !hasPlayingStatus(stdout)) {
+        console.log('[media] playerctl -a status check found no playing player — clearing state')
+        emitIfChanged({ playing: false, artist: '', title: '' })
+      }
+    })
+  }, RECHECK_INTERVAL_MS)
+  if (statusRecheckTimer.unref) {
+    statusRecheckTimer.unref()
   }
 }
 
@@ -68,6 +121,11 @@ function emitIfChanged(state) {
   }
 
   lastState = { ...state }
+  if (lastState.playing) {
+    ensureStatusRecheck()
+  } else {
+    stopStatusRecheck()
+  }
   console.log(
     `[media] Status: playing=${state.playing}, artist="${state.artist}", title="${state.title}"`
   )
@@ -211,6 +269,7 @@ function getStatus() {
  */
 function stop() {
   stopped = true
+  stopStatusRecheck()
 
   if (process.platform === 'win32' && winHelper) {
     winHelper.stop()
@@ -233,7 +292,8 @@ function stop() {
     childProcess = null
   }
 
+  lastState = { playing: false, artist: '', title: '' }
   callback = null
 }
 
-module.exports = { start, stop, getStatus }
+module.exports = { start, stop, getStatus, parseLine, hasPlayingStatus }

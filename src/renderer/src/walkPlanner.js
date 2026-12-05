@@ -269,3 +269,37 @@ export function getRoamBlockAction({
   if (chatState !== 'idle') return 'chat_open'
   return 'wake_and_idle'
 }
+
+export const MOVEMENT_ACTIVITY_IDS = new Set([
+  'patrol',
+  'walk_then_act',
+  'run_burst',
+  'nap_elsewhere',
+])
+
+/**
+ * Filter weighted idle activities for Stay put mode:
+ * removes any activity or life chain that moves the cat's window horizontally,
+ * converting `nap_elsewhere` (walk + sleep) into in-place `nap_in_place` (sleep).
+ */
+export function filterIdleActivitiesForStayPut(activities) {
+  if (!Array.isArray(activities)) return []
+  const filtered = []
+  for (const item of activities) {
+    if (!item || typeof item !== 'object') continue
+    if (item.id === 'nap_elsewhere') {
+      filtered.push({
+        id: 'nap_in_place',
+        pose: 'sleep',
+        isChain: true,
+        weight: item.weight,
+      })
+      continue
+    }
+    if (MOVEMENT_ACTIVITY_IDS.has(item.id)) {
+      continue
+    }
+    filtered.push(item)
+  }
+  return filtered
+}

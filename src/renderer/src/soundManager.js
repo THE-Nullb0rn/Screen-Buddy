@@ -15,6 +15,21 @@ const CAT_VOICE_CLIPS = new Set(['meow', 'meow_happy', 'meow_hungry', 'purr'])
 
 let currentVoiceAudio = null
 let lastVoiceTime = 0
+const activeAudios = new Set()
+
+export function stopActiveSounds() {
+  for (const audio of Array.from(activeAudios)) {
+    try {
+      audio.pause()
+      audio.currentTime = 0
+      audio.src = ''
+    } catch (_err) {
+      /* ignore */
+    }
+    activeAudios.delete(audio)
+  }
+  currentVoiceAudio = null
+}
 
 function resolveSoundUrl(clipName) {
   for (const [path, url] of Object.entries(soundModules)) {
@@ -93,25 +108,25 @@ export function playSound(clipName, { settings, paused, isAsleep }) {
     const audio = new Audio(url)
     const vol = typeof settings?.soundVolume === 'number' ? settings.soundVolume : 70
     audio.volume = Math.max(0, Math.min(1, vol / 100))
+    activeAudios.add(audio)
+
+    const cleanupAudio = () => {
+      activeAudios.delete(audio)
+      audio.src = ''
+      if (currentVoiceAudio === audio) {
+        currentVoiceAudio = null
+      }
+    }
 
     if (CAT_VOICE_CLIPS.has(clipName)) {
       currentVoiceAudio = audio
-      audio.onended = () => {
-        audio.src = ''
-        if (currentVoiceAudio === audio) {
-          currentVoiceAudio = null
-        }
-      }
-    } else {
-      audio.onended = () => {
-        audio.src = ''
-      }
     }
+    audio.onended = cleanupAudio
 
     const playPromise = audio.play()
     if (playPromise !== undefined && typeof playPromise.catch === 'function') {
       playPromise.catch(() => {
-        audio.src = ''
+        cleanupAudio()
       })
     }
   } catch (_err) {

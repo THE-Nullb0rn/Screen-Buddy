@@ -8,6 +8,7 @@ import {
   getReminderSnoozeCount,
   deleteReminderSnoozeCounts,
   applySnoozeCount,
+  enqueueDueReminders,
 } from '../reminderHelpers'
 
 export const REMINDER_STATE = {
@@ -108,6 +109,7 @@ export function useReminders({
       deleteReminderSnoozeCounts(snoozeCountsRef.current, currentReminderRef.current)
     }
 
+    reminderStateRef.current = REMINDER_STATE.EXIT
     setReminderState(REMINDER_STATE.EXIT)
 
     const isBig = currentReminderRef.current?.id === 'movementBreak'
@@ -116,6 +118,7 @@ export function useReminders({
 
     if (exitTimerRef.current) clearTimeout(exitTimerRef.current)
     exitTimerRef.current = setTimeout(() => {
+      reminderStateRef.current = REMINDER_STATE.IDLE_COUNTING
       setReminderState(REMINDER_STATE.IDLE_COUNTING)
       setCurrentReminder(null)
       currentReminderRef.current = null
@@ -147,13 +150,6 @@ export function useReminders({
 
     if (!item._fromSnooze) {
       snoozeCountsRef.current.delete(item.id)
-      if (Array.isArray(item.groupedItems)) {
-        for (const child of item.groupedItems) {
-          if (child?.id && !child._fromSnooze) {
-            snoozeCountsRef.current.delete(child.id)
-          }
-        }
-      }
     }
 
     let data
@@ -168,6 +164,7 @@ export function useReminders({
     }
     setReminderData(data)
 
+    reminderStateRef.current = REMINDER_STATE.ENTRANCE
     setReminderState(REMINDER_STATE.ENTRANCE)
 
     const showCard =
@@ -240,13 +237,10 @@ export function useReminders({
 
     const snoozeMinutes = settingsRef.current?.reminderSnoozeDuration || 5
     const snoozeSec = snoozeMinutes * 60
-    const itemsToSnooze = item.groupedItems || [item]
-    for (const it of itemsToSnooze) {
-      snoozeTimesRef.current.set(it.id, {
-        reminder: { ...it, _fromSnooze: true },
-        remaining: snoozeSec,
-      })
-    }
+    snoozeTimesRef.current.set(item.id, {
+      reminder: { ...item, _fromSnooze: true },
+      remaining: snoozeSec,
+    })
 
     finishDismiss(true)
   }, [finishDismiss])
@@ -408,56 +402,9 @@ export function useReminders({
         }
       }
 
-      // Group or enqueue due items
+      // Enqueue all due items sequentially (none dropped)
       if (dueItemsNow.length > 0) {
-        if (s.reminderGroupSimilar !== false) {
-          const group = [...dueItemsNow]
-          for (const other of enabledItems) {
-            if (!group.some((g) => g.id === other.id)) {
-              const otherRem = remainingTimesRef.current.get(other.id)
-              if (otherRem !== undefined && otherRem <= 60) {
-                group.push(other)
-                const otherEffSec =
-                  typeof other.intervalMinutes === 'number' && other.intervalMinutes > 0
-                    ? other.intervalMinutes * 60
-                    : globalIntervalSec
-                remainingTimesRef.current.set(other.id, otherEffSec)
-              }
-            }
-          }
-
-          if (group.length > 1) {
-            const names = group.map(
-              (g) => g.name || DEFAULT_BUILTIN_MESSAGES[g.id]?.title || 'Reminder'
-            )
-            const groupedItem = {
-              id: 'grouped_' + group.map((g) => g.id).join('_'),
-              type: 'builtin',
-              name: 'Reminders',
-              message: names.join(' · '),
-              icon: 'Bell',
-              groupedItems: group,
-            }
-            queueRef.current.push(groupedItem)
-          } else {
-            const item = dueItemsNow[0]
-            const isDuplicate =
-              currentReminderRef.current?.id === item.id ||
-              queueRef.current.some((q) => q.id === item.id)
-            if (!isDuplicate) {
-              queueRef.current.push(item)
-            }
-          }
-        } else {
-          for (const item of dueItemsNow) {
-            const isDuplicate =
-              currentReminderRef.current?.id === item.id ||
-              queueRef.current.some((q) => q.id === item.id)
-            if (!isDuplicate) {
-              queueRef.current.push(item)
-            }
-          }
-        }
+        enqueueDueReminders(queueRef.current, currentReminderRef.current, dueItemsNow)
       }
 
       // 2. Process snooze timers

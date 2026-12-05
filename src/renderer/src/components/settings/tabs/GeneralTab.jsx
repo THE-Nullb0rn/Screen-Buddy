@@ -9,12 +9,21 @@ export default function GeneralTab({ settings, saveSettingsPatch, capabilities }
     : 'Launch automatically on desktop login'
 
   const [stayPut, setStayPutState] = React.useState(false)
+  const isLinux = window.api?.platform === 'linux'
+  const [quitCommand, setQuitCommand] = React.useState('screen-buddy --quit')
 
   React.useEffect(() => {
     let mounted = true
     window.api?.getStayPut?.().then((val) => {
       if (mounted) setStayPutState(Boolean(val))
     })
+    if (isLinux) {
+      window.api?.getAppInfo?.().then((info) => {
+        if (mounted && info?.quitCommand) {
+          setQuitCommand(info.quitCommand)
+        }
+      }).catch(() => {})
+    }
     const off = window.api?.on?.('stay-put:changed', (val) => {
       if (mounted) setStayPutState(Boolean(val))
     })
@@ -22,7 +31,7 @@ export default function GeneralTab({ settings, saveSettingsPatch, capabilities }
       mounted = false
       off?.()
     }
-  }, [])
+  }, [isLinux])
 
   const handleStayPutToggle = (checked) => {
     setStayPutState(checked)
@@ -71,6 +80,11 @@ export default function GeneralTab({ settings, saveSettingsPatch, capabilities }
             ariaLabel="Check for updates automatically"
           />
         </Row>
+        {isLinux && (
+          <p className="sb-update-note" style={{ marginTop: '8px' }}>
+            To close: use the tray, or run <code>{quitCommand}</code>
+          </p>
+        )}
       </Card>
 
       <Card title="Sound Effects" icon={Volume2}>

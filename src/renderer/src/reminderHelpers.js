@@ -1,46 +1,25 @@
 /**
- * Pure helpers for reminder snooze count tracking (including grouped reminders).
+ * Pure helpers for reminder snooze count tracking and sequential queue ordering.
  */
 
 /**
  * Compute the effective snooze count for an item.
- * For a grouped reminder, evaluates the MAX count across the group id and all children.
  */
 export function getReminderSnoozeCount(countsMap, item) {
   if (!item || !countsMap) return 0
-  let maxCount = countsMap.get(item.id) || 0
-  if (Array.isArray(item.groupedItems)) {
-    for (const child of item.groupedItems) {
-      if (child?.id) {
-        const childCount = countsMap.get(child.id) || 0
-        if (childCount > maxCount) {
-          maxCount = childCount
-        }
-      }
-    }
-  }
-  return maxCount
+  return countsMap.get(item.id) || 0
 }
 
 /**
- * Delete snooze counts for an item and all of its grouped children (used when
- * dismissed without snooze or firing fresh with no snooze).
+ * Delete snooze count for an item (used when dismissed without snooze or firing fresh).
  */
 export function deleteReminderSnoozeCounts(countsMap, item) {
   if (!item || !countsMap) return
   countsMap.delete(item.id)
-  if (Array.isArray(item.groupedItems)) {
-    for (const child of item.groupedItems) {
-      if (child?.id) {
-        countsMap.delete(child.id)
-      }
-    }
-  }
 }
 
 /**
- * Attempt to increment snooze counts up to maxLimit.
- * Copies the incremented count to every child id when snoozing a group.
+ * Attempt to increment snooze count up to maxLimit.
  */
 export function applySnoozeCount(countsMap, item, maxLimit) {
   if (!item || !countsMap) return { allowed: false, count: 0 }
@@ -51,12 +30,23 @@ export function applySnoozeCount(countsMap, item, maxLimit) {
   }
   const nextCount = curCount + 1
   countsMap.set(item.id, nextCount)
-  if (Array.isArray(item.groupedItems)) {
-    for (const child of item.groupedItems) {
-      if (child?.id) {
-        countsMap.set(child.id, nextCount)
-      }
+  return { allowed: true, count: nextCount }
+}
+
+/**
+ * Append due reminders sequentially to the queue without grouping or losing any item,
+ * skipping only exact duplicate ids already active or queued.
+ */
+export function enqueueDueReminders(queue, currentItem, dueItems) {
+  if (!Array.isArray(queue) || !Array.isArray(dueItems)) return queue
+  for (const item of dueItems) {
+    if (!item || !item.id) continue
+    const isDuplicate =
+      currentItem?.id === item.id ||
+      queue.some((q) => q.id === item.id)
+    if (!isDuplicate) {
+      queue.push(item)
     }
   }
-  return { allowed: true, count: nextCount }
+  return queue
 }

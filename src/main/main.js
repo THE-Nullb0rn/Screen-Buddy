@@ -44,7 +44,7 @@ const { execFile: execFileCallback, spawn } = require('child_process')
 app.setName('screen-buddy')
 if (process.platform === 'win32') {
   app.setAppUserModelId('io.github.the-nullb0rn.screen-buddy')
-  app.on('session-end', () => app.quit())
+  app.on('session-end', () => beginAppQuit('session-end'))
 }
 const userDataArg = process.argv.find((arg) => typeof arg === 'string' && arg.startsWith('--user-data-dir='))
 const customUserData = userDataArg
@@ -84,6 +84,15 @@ const {
 } = require('./updater')
 const { createAppFocusClassTracker } = require('./appFocusHelpers')
 const {
+  SPECIAL_PARK_WORKSPACE,
+  hasQuitFlag,
+  formatLinuxQuitCommand,
+  createHiddenStateTracker,
+  parseHyprlandLockedOutput,
+  isClientOffscreen,
+  shouldBlockWindowMoveWhileParked,
+} = require('./appLifecycleHelpers')
+const {
   limitAttachmentText,
   buildTextPreview,
   pickPreferredTextMimeType,
@@ -110,11 +119,23 @@ const {
 
 // Electron single-instance guard — prevent duplicate processes.
 const gotLock = app.requestSingleInstanceLock()
+const launchedWithQuit = hasQuitFlag(process.argv)
 if (!gotLock) {
+  app.exit(0)
+} else if (launchedWithQuit) {
+  try {
+    app.releaseSingleInstanceLock()
+  } catch (_) {
+    /* ignore */
+  }
   app.exit(0)
 } else {
   app.on('second-instance', (_event, argv) => {
     console.log('[main] second-instance launch detected; argv:', argv.slice(1).join(' '))
+    if (hasQuitFlag(argv)) {
+      beginAppQuit('cli:--quit')
+      return
+    }
     if (argv.includes('--settings')) {
       openSettingsWindow()
     }
@@ -193,13 +214,20 @@ let startEyeTrackingPolling = null
 let eyeTrackingTimer = null
 let updateIdlePollTimer = null
 // Stay put is runtime-only and starts OFF (false) on every launch.
-// Fullscreen auto-pause is separate and transient.
+// Fullscreen auto-pause and screen lock are separate transient hide reasons.
 let isStayPut = false
-let autoPausedForFullscreen = false
+const hiddenStateTracker = createHiddenStateTracker({
+  ignoreFullscreen: process.env.SCREEN_BUDDY_IGNORE_FULLSCREEN === '1',
+})
 let hyprlandEventSocket = null
 let hyprlandEventReconnectTimer = null
 let fullscreenSafetyPoll = null
 let fullscreenReconcileTimer = null
+let hyprLockPollTimer = null
+let hyprLockPollInFlight = false
+let hyprLockErrorLogged = false
+let clearPendingMoveQueueFn = null
+let recoverDragOnUnparkFn = null
 let isShuttingDown = false
 let isQuitting = false
 let quitWatchdogTimer = null
@@ -296,19 +324,23 @@ function destroyAllWindows() {
   }
 }
 
+function beginAppQuit(reason = 'unknown') {
+  console.log(`[main] Quitting application (${reason})`)
+  releaseSingleInstanceLock()
+  isQuitting = true
+  isShuttingDown = true
+  ensureQuitWatchdog()
+  destroyAllWindows()
+  app.quit()
+}
+
 let signalHandlersRegistered = false
 function setupSignalHandlers() {
   if (signalHandlersRegistered) return
   signalHandlersRegistered = true
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(sig, () => {
-      console.log(`[main] Received ${sig} — quitting application`)
-      releaseSingleInstanceLock()
-      isQuitting = true
-      isShuttingDown = true
-      ensureQuitWatchdog()
-      destroyAllWindows()
-      app.quit()
+      beginAppQuit(sig)
     })
   }
 }
@@ -476,7 +508,7 @@ if (rendererOverride === 'swiftshader') {
 }
 // ─── App lifecycle ───────────────────────────────────────────────────────────
 app.whenReady().then(async () => {
-  if (!gotLock) return
+  if (!gotLock || launchedWithQuit) return
   setupSignalHandlers()
   settings = loadSettings()
   syncDeveloperMode(Boolean(settings?.developerMode))
@@ -594,12 +626,23 @@ app.whenReady().then(async () => {
         settingsWindow.webContents.send('settings:updated', settings)
       }
     },
+    onBeforeInstallQuit: () => {
+      releaseSingleInstanceLock()
+      isQuitting = true
+      isShuttingDown = true
+      ensureQuitWatchdog()
+    },
   })
 
   mainWindow?.webContents.on('did-finish-load', () => {
     const current = mediaMonitor.getStatus()
     if (current && (current.playing || current.title || current.artist)) {
       mainWindow?.webContents.send('media:status', current)
+    }
+    mainWindow?.webContents.send('stay-put:changed', isStayPut)
+    mainWindow?.webContents.send('fullscreen:pause-state', hiddenStateTracker.isFullscreen())
+    if (hiddenStateTracker.isLocked()) {
+      mainWindow?.webContents.send('power:lock-screen')
     }
     sendDisplayGeometryToRenderer()
 
@@ -945,10 +988,30 @@ app.on('before-quit', () => {
   destroyAllWindows()
 })
 
-// ─── Pause / fullscreen / hotkey state ──────────────────────────────────────
+// ─── Pause / fullscreen / lock / hotkey state ────────────────────────────────
 let isParked = false
+let parkSeq = 0
 let preParkSavedPos = null // { x, y }
 let parkBubbleVisible = false // whether bubble window was visible when parked
+let parkOverlayUsedSpecialWs = false
+let parkOverlaySavedWs = null
+let parkOverlayWasPinned = true
+let parkBubbleUsedSpecialWs = false
+let parkBubbleSavedWs = null
+let parkBubbleWasPinned = true
+let parkInterruptedDrag = false
+
+function findOverlayClientInList(clients) {
+  if (!Array.isArray(clients)) return null
+  return clients.find((c) => c?.title === WINDOW_TITLE && (c?.floating === true || clients.filter((k) => k?.title === WINDOW_TITLE).length === 1))
+    || clients.find((c) => c?.title === WINDOW_TITLE)
+    || null
+}
+
+function findBubbleClientInList(clients) {
+  if (!Array.isArray(clients)) return null
+  return clients.find((c) => c?.title === 'screen-buddy-bubbles') || null
+}
 
 async function getOverlayDiagnosticInfo() {
   if (!process.env.HYPRLAND_INSTANCE_SIGNATURE) {
@@ -960,10 +1023,9 @@ async function getOverlayDiagnosticInfo() {
     const { stdout } = await execFileAsync('hyprctl', ['clients', '-j'])
     const clients = JSON.parse(stdout)
     if (!Array.isArray(clients)) return 'clients=invalid'
-    const overlay = clients.find((c) => c?.title === WINDOW_TITLE && (c?.floating === true || clients.filter((k) => k?.title === WINDOW_TITLE).length === 1))
-      || clients.find((c) => c?.title === WINDOW_TITLE)
+    const overlay = findOverlayClientInList(clients)
     if (!overlay) return 'overlay=not-found'
-    return `mapped=${overlay.mapped} hidden=${overlay.hidden} pinned=${overlay.pinned} ws=${overlay.workspace?.id} at=[${overlay.at?.[0]},${overlay.at?.[1]}] size=[${overlay.size?.[0]},${overlay.size?.[1]}] focusHistoryID=${overlay.focusHistoryID}`
+    return `mapped=${overlay.mapped} hidden=${overlay.hidden} pinned=${overlay.pinned} ws=${overlay.workspace?.name || overlay.workspace?.id} at=[${overlay.at?.[0]},${overlay.at?.[1]}] size=[${overlay.size?.[0]},${overlay.size?.[1]}] focusHistoryID=${overlay.focusHistoryID}`
   } catch (err) {
     return `error=${err.message}`
   }
@@ -976,7 +1038,24 @@ async function logParkDiagnostic(action, reason, method, phase) {
 
 async function park(reason) {
   if (isParked) return
+  const mySeq = ++parkSeq
   isParked = true
+  clearPendingMoveQueueFn?.()
+
+  if (currentWindowMode === 'drag' || mascotRepositionInProgress) {
+    parkInterruptedDrag = true
+    currentWindowMode = 'mascot'
+    mascotRepositionInProgress = false
+    currentWinW = NORMAL_WIN_W
+    currentWinH = NORMAL_WIN_H
+  }
+
+  if (!preParkSavedPos) {
+    preParkSavedPos = {
+      x: lastKnownCatWinX ?? settings?.mascotPosition?.x ?? 0,
+      y: lastKnownCatWinY ?? settings?.mascotPosition?.y ?? 0,
+    }
+  }
 
   const isHyprland = Boolean(process.env.HYPRLAND_INSTANCE_SIGNATURE)
   if (!isHyprland) {
@@ -995,24 +1074,9 @@ async function park(reason) {
     return
   }
 
-  // Hyprland session: keep window mapped, alpha 0 + offscreen (-3000, -3000)
-  preParkSavedPos = {
-    x: lastKnownCatWinX,
-    y: lastKnownCatWinY,
-  }
-
-  // Ignore mouse events while parked so clicks and hovers pass right through
-  try {
-    mainWindow?.setIgnoreMouseEvents(true)
-  } catch (err) {
-    if (process.env.SCREEN_BUDDY_DEBUG === '1') {
-      console.warn('[park] setIgnoreMouseEvents(true) failed:', err.message)
-    }
-  }
-
   await logParkDiagnostic('park', reason, 'alpha+offscreen', 'before')
 
-  // Park overlay: set alpha 0 and move offscreen
+  // Park overlay: set alpha 0 and move offscreen (never rely on setIgnoreMouseEvents)
   try {
     await execFileAsync('hyprctl', ['dispatch', 'setprop', `title:^(${WINDOW_TITLE})$`, 'alpha', '0', 'lock'])
     await execFileAsync('hyprctl', ['dispatch', 'setprop', `title:^(${WINDOW_TITLE})$`, 'alphainactive', '0', 'lock'])
@@ -1026,7 +1090,6 @@ async function park(reason) {
   if (bubbleMapped || (bubbleWindow && !bubbleWindow.isDestroyed() && bubbleWindow.isVisible())) {
     parkBubbleVisible = true
     try {
-      bubbleWindow?.setIgnoreMouseEvents(true)
       await execFileAsync('hyprctl', ['dispatch', 'setprop', 'title:^(screen-buddy-bubbles)$', 'alpha', '0', 'lock'])
       await execFileAsync('hyprctl', ['dispatch', 'setprop', 'title:^(screen-buddy-bubbles)$', 'alphainactive', '0', 'lock'])
       await execFileAsync('hyprctl', ['dispatch', 'setprop', 'title:^(screen-buddy-bubbles)$', 'alphafullscreen', '0', 'lock'])
@@ -1039,21 +1102,79 @@ async function park(reason) {
     parkBubbleVisible = false
   }
 
-  setTimeout(() => {
-    logParkDiagnostic('park', reason, 'alpha+offscreen', 'after')
-  }, 300)
+  // Verify with hyprctl clients that both windows are truly offscreen; otherwise move silently to special workspace
+  setTimeout(async () => {
+    if (mySeq !== parkSeq || !isParked || isShuttingDown) return
+    try {
+      const [{ stdout: clientsOut }, { stdout: wsOut }] = await Promise.all([
+        execFileAsync('hyprctl', ['clients', '-j']),
+        execFileAsync('hyprctl', ['activeworkspace', '-j']).catch(() => ({ stdout: '{}' })),
+      ])
+      if (mySeq !== parkSeq || !isParked || isShuttingDown) return
+      const clients = JSON.parse(clientsOut)
+      const activeWs = JSON.parse(wsOut)
+      const activeWsId = activeWs?.id ?? 1
+      const displays = electronScreen.getAllDisplays()
+      const overlayClient = findOverlayClientInList(clients)
+      const bubbleClient = findBubbleClientInList(clients)
+      const overlayOffscreen = isClientOffscreen(overlayClient, displays)
+      const bubbleOffscreen = !parkBubbleVisible || !bubbleClient || isClientOffscreen(bubbleClient, displays)
+
+      console.log(
+        `[park] verify reason=${reason} overlayOffscreen=${overlayOffscreen} overlayAt=${JSON.stringify(overlayClient?.at || null)} ` +
+        `bubbleVisible=${parkBubbleVisible} bubbleOffscreen=${bubbleOffscreen} bubbleAt=${JSON.stringify(bubbleClient?.at || null)}`
+      )
+
+      if (!overlayOffscreen && overlayClient) {
+        parkOverlaySavedWs = overlayClient.workspace?.id ?? activeWsId
+        parkOverlayWasPinned = overlayClient.pinned !== false
+        console.log(`[park] Hyprland kept overlay onscreen (${JSON.stringify(overlayClient.at)}); moving silently to ${SPECIAL_PARK_WORKSPACE}`)
+        if (overlayClient.pinned) {
+          await execFileAsync('hyprctl', ['dispatch', 'pin', HYPR_TITLE_MATCH])
+        }
+        await execFileAsync('hyprctl', ['dispatch', 'movetoworkspacesilent', `${SPECIAL_PARK_WORKSPACE},${HYPR_TITLE_MATCH}`])
+        parkOverlayUsedSpecialWs = true
+      }
+
+      if (parkBubbleVisible && !bubbleOffscreen && bubbleClient) {
+        parkBubbleSavedWs = bubbleClient.workspace?.id ?? activeWsId
+        parkBubbleWasPinned = bubbleClient.pinned !== false
+        console.log(`[park] Hyprland kept bubbles onscreen (${JSON.stringify(bubbleClient.at)}); moving silently to ${SPECIAL_PARK_WORKSPACE}`)
+        if (bubbleClient.pinned) {
+          await execFileAsync('hyprctl', ['dispatch', 'pin', 'title:^(screen-buddy-bubbles)$'])
+        }
+        await execFileAsync('hyprctl', ['dispatch', 'movetoworkspacesilent', `${SPECIAL_PARK_WORKSPACE},title:^(screen-buddy-bubbles)$`])
+        parkBubbleUsedSpecialWs = true
+      }
+
+      if (parkOverlayUsedSpecialWs || parkBubbleUsedSpecialWs) {
+        await logParkDiagnostic('park', reason, 'special-workspace', 'after')
+      } else {
+        await logParkDiagnostic('park', reason, 'alpha+offscreen', 'after')
+      }
+    } catch (err) {
+      console.warn('[park] verify/fallback error:', err.message)
+    }
+  }, 150)
 }
 
 async function unpark(reason) {
-  if (reason === 'quit') return
+  if (reason === 'quit' || isShuttingDown) return
+  if (hiddenStateTracker.isHidden()) return
   if (!isParked) return
+  const mySeq = ++parkSeq
   isParked = false
 
   const isHyprland = Boolean(process.env.HYPRLAND_INSTANCE_SIGNATURE)
+  const restoreX = preParkSavedPos?.x ?? lastKnownCatWinX
+  const restoreY = preParkSavedPos?.y ?? lastKnownCatWinY
+  preParkSavedPos = null
 
   if (!isHyprland) {
-    if (reason === 'quit') return
     await logParkDiagnostic('unpark', reason, 'hide', 'before')
+    if (restoreX !== null && restoreY !== null && Number.isFinite(restoreX) && Number.isFinite(restoreY)) {
+      setWindowBoundsSafely(mainWindow, { x: restoreX, y: restoreY, width: currentWinW, height: currentWinH }, 'mainWindow-unpark')
+    }
     mainWindow?.showInactive()
     if (parkBubbleVisible && bubbleWindow && !bubbleWindow.isDestroyed()) {
       bubbleMapped = false
@@ -1067,14 +1188,73 @@ async function unpark(reason) {
     return
   }
 
-  await logParkDiagnostic('unpark', reason, 'alpha+offscreen', 'before')
+  await logParkDiagnostic('unpark', reason, parkOverlayUsedSpecialWs ? 'special-workspace' : 'alpha+offscreen', 'before')
+
+  if (parkOverlayUsedSpecialWs || parkBubbleUsedSpecialWs) {
+    let targetWs = parkOverlaySavedWs ?? parkBubbleSavedWs ?? 1
+    let clients = []
+    try {
+      const [{ stdout: wsOut }, { stdout: clientsOut }] = await Promise.all([
+        execFileAsync('hyprctl', ['activeworkspace', '-j']).catch(() => ({ stdout: '{}' })),
+        execFileAsync('hyprctl', ['clients', '-j']).catch(() => ({ stdout: '[]' })),
+      ])
+      const ws = JSON.parse(wsOut)
+      if (typeof ws?.id === 'number' && ws.id > 0) {
+        targetWs = ws.id
+      }
+      clients = JSON.parse(clientsOut)
+    } catch (_) {
+      /* ignore */
+    }
+    if (mySeq !== parkSeq || isParked || isShuttingDown) return
+
+    if (parkOverlayUsedSpecialWs) {
+      parkOverlayUsedSpecialWs = false
+      try {
+        await execFileAsync('hyprctl', ['dispatch', 'movetoworkspacesilent', `${targetWs},${HYPR_TITLE_MATCH}`])
+        const overlayClient = findOverlayClientInList(clients)
+        if (parkOverlayWasPinned && overlayClient?.pinned !== true) {
+          await execFileAsync('hyprctl', ['dispatch', 'pin', HYPR_TITLE_MATCH])
+        }
+      } catch (err) {
+        console.warn('[park] overlay workspace restore failed:', err.message)
+      }
+    }
+
+    if (parkBubbleUsedSpecialWs) {
+      parkBubbleUsedSpecialWs = false
+      try {
+        await execFileAsync('hyprctl', ['dispatch', 'movetoworkspacesilent', `${targetWs},title:^(screen-buddy-bubbles)$`])
+        const bubbleClient = findBubbleClientInList(clients)
+        if (parkBubbleWasPinned && bubbleClient?.pinned !== true) {
+          await execFileAsync('hyprctl', ['dispatch', 'pin', 'title:^(screen-buddy-bubbles)$'])
+        }
+      } catch (err) {
+        console.warn('[park] bubbles workspace restore failed:', err.message)
+      }
+    }
+  }
+
+  if (parkInterruptedDrag) {
+    parkInterruptedDrag = false
+    try {
+      await recoverDragOnUnparkFn?.()
+    } catch (_) {
+      /* ignore */
+    }
+  }
 
   // Move overlay back to pre-park position
-  const restoreX = preParkSavedPos?.x ?? lastKnownCatWinX
-  const restoreY = preParkSavedPos?.y ?? lastKnownCatWinY
-  if (restoreX !== null && restoreY !== null) {
+  if (restoreX !== null && restoreY !== null && Number.isFinite(restoreX) && Number.isFinite(restoreY)) {
+    lastKnownCatWinX = restoreX
+    lastKnownCatWinY = restoreY
     try {
-      await execFileAsync('hyprctl', ['dispatch', 'movewindowpixel', `exact ${restoreX} ${restoreY},title:^(${WINDOW_TITLE})$`])
+      mainWindow?.setPosition(Math.round(restoreX), Math.round(restoreY))
+    } catch (_) {
+      /* ignore */
+    }
+    try {
+      await execFileAsync('hyprctl', ['dispatch', 'movewindowpixel', `exact ${Math.round(restoreX)} ${Math.round(restoreY)},title:^(${WINDOW_TITLE})$`])
     } catch (err) {
       console.warn('[park] offscreen restore move failed:', err.message)
     }
@@ -1091,23 +1271,15 @@ async function unpark(reason) {
     }
   }
 
-  // Restore mouse interactions
-  try {
-    mainWindow?.setIgnoreMouseEvents(false)
-  } catch (err) {
-    if (process.env.SCREEN_BUDDY_DEBUG === '1') {
-      console.warn('[park] setIgnoreMouseEvents(false) failed:', err.message)
-    }
-  }
-
   // Unpark bubbles window if it was parked
   if (parkBubbleVisible) {
     parkBubbleVisible = false
     try {
-      bubbleWindow?.setIgnoreMouseEvents(false)
       await execFileAsync('hyprctl', ['dispatch', 'setprop', 'title:^(screen-buddy-bubbles)$', 'alpha', '1', 'lock'])
       await execFileAsync('hyprctl', ['dispatch', 'setprop', 'title:^(screen-buddy-bubbles)$', 'alphainactive', '1', 'lock'])
       await execFileAsync('hyprctl', ['dispatch', 'setprop', 'title:^(screen-buddy-bubbles)$', 'alphafullscreen', '1', 'lock'])
+      lastBubbleX = null
+      lastBubbleY = null
       await positionBubbleWindow(restoreX, restoreY)
       console.log('[park] unparked bubbles window (restored alpha 1 + position)')
     } catch (err) {
@@ -1138,18 +1310,18 @@ async function unpark(reason) {
 
   // Post-unpark verification at 300ms
   setTimeout(async () => {
+    if (mySeq !== parkSeq || isParked || isShuttingDown) return
     const info = await getOverlayDiagnosticInfo()
-    console.log(`[park] unpark:after reason=${reason} method=alpha+offscreen ${info}`)
+    console.log(`[park] unpark:after reason=${reason} ${info}`)
 
     if (process.env.HYPRLAND_INSTANCE_SIGNATURE && !isShuttingDown) {
       try {
         const { stdout } = await execFileAsync('hyprctl', ['clients', '-j'])
         const clients = JSON.parse(stdout)
         if (Array.isArray(clients)) {
-          const overlay = clients.find((c) => c?.title === WINDOW_TITLE && (c?.floating === true || clients.filter((k) => k?.title === WINDOW_TITLE).length === 1))
-            || clients.find((c) => c?.title === WINDOW_TITLE)
-          const expectedX = preParkSavedPos?.x ?? lastKnownCatWinX
-          const expectedY = preParkSavedPos?.y ?? lastKnownCatWinY
+          const overlay = findOverlayClientInList(clients)
+          const expectedX = restoreX ?? lastKnownCatWinX
+          const expectedY = restoreY ?? lastKnownCatWinY
           const posOk = overlay && expectedX !== null && expectedY !== null &&
             overlay.at?.[0] === expectedX && overlay.at?.[1] === expectedY
           const isOk = overlay && overlay.mapped === true && overlay.pinned === true && posOk
@@ -1188,19 +1360,20 @@ function triggerRaiseSequence(label) {
 }
 
 function effectivePauseState() {
-  if (process.env.SCREEN_BUDDY_IGNORE_FULLSCREEN === '1') return false
-  return autoPausedForFullscreen
+  return hiddenStateTracker.isHidden()
 }
 
-function broadcastFullscreenPauseState(source) {
-  if (autoPausedForFullscreen) {
+function syncHideReasonTransition(transition, reasonLabel) {
+  if (!transition || transition.prevHidden === transition.hidden) return
+  const hidden = transition.hidden
+  try { typingDetector?.setPaused?.(hidden) } catch (_) { /* ignore */ }
+  try { notificationsManager?.setPaused?.(hidden) } catch (_) { /* ignore */ }
+  if (hidden) {
     stopCallCursorWatch()
-    park('fullscreen')
+    park(reasonLabel)
   } else {
-    unpark('resume')
+    unpark(reasonLabel)
   }
-  mainWindow?.webContents.send('fullscreen:pause-state', autoPausedForFullscreen)
-  console.log(`[main] Fullscreen auto-pause updated by ${source}: ${autoPausedForFullscreen}`)
 }
 
 function setStayPut(val, source) {
@@ -1223,15 +1396,33 @@ function setStayPut(val, source) {
 }
 
 function toggleStayPut(source) {
+  const isHotkey = source === 'globalShortcut' || source === 'Hyprland control file'
+  if (isHotkey && (hiddenStateTracker.isLocked() || effectivePauseState() || isParked)) {
+    console.log(`[main] Stay put hotkey ignored (${source}) — companion hidden/locked`)
+    return
+  }
   setStayPut(!isStayPut, source)
 }
 
 function setFullscreenAutoPause(paused, source) {
-  if (process.env.SCREEN_BUDDY_IGNORE_FULLSCREEN === '1') return
-  const next = Boolean(paused)
-  if (autoPausedForFullscreen === next) return
-  autoPausedForFullscreen = next
-  broadcastFullscreenPauseState(source)
+  const res = hiddenStateTracker.setFullscreen(paused)
+  if (!res.reasonChanged) return
+  mainWindow?.webContents.send('fullscreen:pause-state', res.fullscreen)
+  console.log(`[main] Fullscreen auto-pause updated by ${source}: ${res.fullscreen} (hidden=${res.hidden})`)
+  syncHideReasonTransition(res, res.fullscreen ? 'fullscreen' : 'fullscreen-clear')
+}
+
+function setScreenLocked(locked, source) {
+  const res = hiddenStateTracker.setLocked(locked)
+  if (!res.reasonChanged) return
+  if (res.locked) {
+    console.log(`[main] Screen locked (${source}) — hiding companion & pausing timers`)
+    mainWindow?.webContents.send('power:lock-screen')
+  } else {
+    console.log(`[main] Screen unlocked (${source}) — hidden=${res.hidden}`)
+    mainWindow?.webContents.send('power:unlock-screen')
+  }
+  syncHideReasonTransition(res, res.locked ? 'locked' : 'unlock')
 }
 
 function getPlatformCapabilities() {
@@ -1460,8 +1651,8 @@ async function triggerCallCat() {
     console.log('[call] ignored: stay put')
     return
   }
-  if (autoPausedForFullscreen && process.env.SCREEN_BUDDY_IGNORE_FULLSCREEN !== '1') {
-    console.log('[call] ignored — fullscreen active')
+  if (isParked || effectivePauseState()) {
+    console.log('[call] ignored — companion paused/parked')
     return
   }
   if (!mainWindow || mainWindow.isDestroyed()) return
@@ -1997,8 +2188,10 @@ function startHyprlandFullscreenMonitor() {
             }
           }
           scheduleFullscreenReconcile(`event:${event}`)
-          reRaiseAndPinWindows(`event:${event}`)
-          positionBubbleWindow()
+          if (!isParked && !isShuttingDown) {
+            reRaiseAndPinWindows(`event:${event}`)
+            positionBubbleWindow()
+          }
           continue
         }
 
@@ -2008,10 +2201,10 @@ function startHyprlandFullscreenMonitor() {
 
         if (event === 'openwindow') {
           setTimeout(() => {
-            reRaiseAndPinWindows('openwindow:150ms')
+            if (!isParked && !isShuttingDown) reRaiseAndPinWindows('openwindow:150ms')
           }, 150)
           setTimeout(() => {
-            reRaiseAndPinWindows('openwindow:700ms')
+            if (!isParked && !isShuttingDown) reRaiseAndPinWindows('openwindow:700ms')
           }, 700)
         } else if (event === 'workspace' || event === 'workspacev2') {
           scheduleFullscreenReconcile(`event:${event}`)
@@ -2021,8 +2214,8 @@ function startHyprlandFullscreenMonitor() {
                 reRaiseAndPinWindows(`event:${event}:100ms`)
               }
             }, 100)
+            positionBubbleWindow()
           }
-          positionBubbleWindow()
         }
       }
     })
@@ -2044,6 +2237,56 @@ function startHyprlandFullscreenMonitor() {
   // socket2 is the primary mechanism. The low-frequency check covers the
   // documented case where Hyprland emits duplicate or missing fullscreen events.
   updateFullscreenSafetyPoll()
+  startHyprlandLockMonitor()
+}
+
+async function pollHyprlandLockState() {
+  if (!process.env.HYPRLAND_INSTANCE_SIGNATURE || isShuttingDown) return
+  if (hyprLockPollInFlight) return
+  hyprLockPollInFlight = true
+  try {
+    const { stdout } = await execFileAsync('hyprctl', ['-j', 'locked'], { timeout: 1500 })
+    const parsed = parseHyprlandLockedOutput(stdout)
+    if (parsed.ok) {
+      hyprLockErrorLogged = false
+      setScreenLocked(parsed.locked, 'hyprctl locked')
+    } else {
+      if (!hyprLockErrorLogged) {
+        hyprLockErrorLogged = true
+        console.warn('[lock] hyprctl -j locked returned unexpected output; treating as unlocked')
+      }
+      setScreenLocked(false, 'hyprctl locked invalid')
+    }
+  } catch (err) {
+    setScreenLocked(false, 'hyprctl locked error')
+    const msg = `${err?.message || ''} ${err?.stderr || ''}`
+    if (!hyprLockErrorLogged) {
+      hyprLockErrorLogged = true
+      console.warn(`[lock] hyprctl -j locked failed (${err?.message || 'error'}); treating as unlocked`)
+    }
+    if (err?.code === 'ENOENT' || /unknown request|invalid/i.test(msg)) {
+      stopHyprlandLockMonitor()
+    }
+  } finally {
+    hyprLockPollInFlight = false
+  }
+}
+
+function startHyprlandLockMonitor() {
+  if (!process.env.HYPRLAND_INSTANCE_SIGNATURE) return
+  if (hyprLockPollTimer) return
+  hyprLockErrorLogged = false
+  pollHyprlandLockState()
+  hyprLockPollTimer = setInterval(pollHyprlandLockState, 2000)
+  if (hyprLockPollTimer.unref) hyprLockPollTimer.unref()
+}
+
+function stopHyprlandLockMonitor() {
+  if (hyprLockPollTimer) {
+    clearInterval(hyprLockPollTimer)
+    hyprLockPollTimer = null
+  }
+  hyprLockPollInFlight = false
 }
 
 function updateFullscreenSafetyPoll() {
@@ -2054,6 +2297,7 @@ function updateFullscreenSafetyPoll() {
 }
 
 function stopHyprlandFullscreenMonitor() {
+  stopHyprlandLockMonitor()
   if (fullscreenSafetyPoll) clearInterval(fullscreenSafetyPoll)
   if (hyprlandEventReconnectTimer) clearTimeout(hyprlandEventReconnectTimer)
   if (fullscreenReconcileTimer) clearTimeout(fullscreenReconcileTimer)
@@ -2109,8 +2353,11 @@ async function getBubbleWindow() {
     bubbleWindow.loadFile(path.join(app.getAppPath(), 'dist/index.html'), { hash: 'bubbles' });
   }
 
-  bubbleWindow.on('close', () => {
-    // Permitted through unconditionally
+  bubbleWindow.on('close', (e) => {
+    if (!isQuitting && !isShuttingDown) {
+      console.log('[main] Blocked external close request on bubble window')
+      e.preventDefault()
+    }
   });
 
   bubbleWindow.on('closed', () => {
@@ -2247,7 +2494,7 @@ function onCatMoveQueueDrained() {
 }
 
 async function positionBubbleWindow() {
-  if (!bubbleWindow || !bubbleWindowReady) return;
+  if (!bubbleWindow || !bubbleWindowReady || isParked || effectivePauseState() || isShuttingDown) return;
 
   const isHypr = Boolean(process.env.HYPRLAND_INSTANCE_SIGNATURE);
   if (isHypr && !bubbleMapped) {
@@ -2365,6 +2612,7 @@ let bubbleSizePendingW = null;
 let bubbleSizePendingH = null;
 
 async function applyBubbleWindowSize(w, h) {
+  if (isParked || effectivePauseState() || isShuttingDown) return;
   if (!bubbleMapped) {
     if (!bubbleSkipLogged) {
       console.log('[bubble] skipped (not mapped)');
@@ -2927,6 +3175,13 @@ function createOverlayWindow() {
   //
   // Calling app.quit() here triggers will-quit → cleanup → process.exit.
   // Guard isShuttingDown so we don't recurse if app.quit() was already called.
+  mainWindow.on('close', (e) => {
+    if (!isQuitting && !isShuttingDown) {
+      console.log('[main] Blocked external close request on overlay window')
+      e.preventDefault()
+    }
+  })
+
   mainWindow.on('closed', () => {
     mainWindow = null  // Null immediately so the IPC guard drops any in-flight events
     if (!isShuttingDown && !isQuitting) {
@@ -3080,7 +3335,7 @@ let reRaiseInFlight = false
 let reRaisePendingReason = null
 
 async function reRaiseAndPinWindows(reason) {
-  if (!process.env.HYPRLAND_INSTANCE_SIGNATURE) return
+  if (!process.env.HYPRLAND_INSTANCE_SIGNATURE || isParked || isShuttingDown) return
   if (reRaiseInFlight) {
     reRaisePendingReason = reason
     return
@@ -3453,13 +3708,7 @@ function buildTrayMenu() {
     {
       label: '✖  Exit',
       click: () => {
-        console.log('[main] Tray Quit clicked — quitting application')
-        releaseSingleInstanceLock()
-        isQuitting = true
-        isShuttingDown = true
-        ensureQuitWatchdog()
-        destroyAllWindows()
-        app.quit()
+        beginAppQuit('tray')
       },
     },
   ])
@@ -3617,10 +3866,23 @@ function registerIpcHandlers() {
   let _movePending = null   // { x, y } — latest requested position
   let _moveInFlight = false // true while a hyprctl process is running
   let _moveTimer = null     // setInterval handle
+  let lastBlockedMoveReason = null
   const util = require('util')
   const execFile = util.promisify(require('child_process').execFile)
 
+  clearPendingMoveQueueFn = () => {
+    _movePending = null
+    if (_moveTimer) {
+      clearInterval(_moveTimer)
+      _moveTimer = null
+    }
+  }
+
   async function flushMove() {
+    if (shouldBlockWindowMoveWhileParked({ isParked, hidden: effectivePauseState() }) || isStayPut || isShuttingDown) {
+      clearPendingMoveQueueFn()
+      return
+    }
     if (_moveInFlight || !_movePending) return
     const { x, y } = _movePending
     _movePending = null
@@ -3862,6 +4124,7 @@ function registerIpcHandlers() {
     }
     return { applied: true, compositorSize: [currentWinW, currentWinH], attempts: 1, elapsedMs: 0 }
   }
+  recoverDragOnUnparkFn = () => applyMascotWindowSize('unpark-drag-recovery')
 
   ipcMain.handle('display:get-geometry', () => {
     return getCurrentCatDisplayGeometry()
@@ -3869,6 +4132,26 @@ function registerIpcHandlers() {
 
   ipcMain.on('window:move', (event, x, y) => {
     lastCatBoundsRefreshTime = 0
+
+    if (shouldBlockWindowMoveWhileParked({ isParked, hidden: effectivePauseState() })) {
+      clearPendingMoveQueueFn()
+      if (lastBlockedMoveReason !== 'parked') {
+        lastBlockedMoveReason = 'parked'
+        console.log(`[main] window:move ignored: parked (catCenter=(${Math.round(Number(x))}, ${Math.round(Number(y))}))`)
+      }
+      return
+    }
+
+    if (isStayPut) {
+      clearPendingMoveQueueFn()
+      if (lastBlockedMoveReason !== 'stay_put') {
+        lastBlockedMoveReason = 'stay_put'
+        console.log(`[main] window:move ignored: stay put (catCenter=(${Math.round(Number(x))}, ${Math.round(Number(y))}))`)
+      }
+      return
+    }
+
+    lastBlockedMoveReason = null
 
     // Ignore all renderer move requests during drag. The renderer positions the cat
     // visually within the fullscreen window, and we reposition the window natively
@@ -3949,6 +4232,10 @@ function registerIpcHandlers() {
   })
 
   async function applyWindowMode(mode, args) {
+    if (shouldBlockWindowMoveWhileParked({ isParked, hidden: effectivePauseState() })) {
+      console.log(`[main] window:mode ignored: parked (mode=${mode})`)
+      return { applied: false, blockedByPark: true }
+    }
     const modeEnteredAt = Date.now()
     const { screen } = require('electron')
     if (mode === 'drag') {
@@ -4334,7 +4621,7 @@ function registerIpcHandlers() {
       let nextInterval = 125
 
       try {
-        if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) {
+        if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || isParked || effectivePauseState()) {
           stopEyeTrackingPolling()
           return
         }
@@ -4509,7 +4796,7 @@ function registerIpcHandlers() {
   // On-demand cursor offset query for active chase checks when eyeTracking is OFF
   ipcMain.handle('mascot:get-cursor-offset', async () => {
     try {
-      if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) {
+      if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || isParked || effectivePauseState()) {
         return null
       }
       let catX = 0
@@ -4890,6 +5177,7 @@ function registerIpcHandlers() {
       arch: process.arch,
       dataDir: path.dirname(getSettingsPath()),
       license,
+      quitCommand: formatLinuxQuitCommand({ platform: process.platform, appImagePath: process.env.APPIMAGE }),
     }
   })
 
@@ -5033,13 +5321,11 @@ function registerPowerMonitor() {
   })
 
   powerMonitor.on('lock-screen', () => {
-    console.log('[main] Screen locked — pausing reminders')
-    mainWindow?.webContents.send('power:lock-screen')
+    setScreenLocked(true, 'powerMonitor')
   })
 
   powerMonitor.on('unlock-screen', () => {
-    console.log('[main] Screen unlocked — resuming reminders')
-    mainWindow?.webContents.send('power:unlock-screen')
+    setScreenLocked(false, 'powerMonitor')
     noteUserActivity('screen_unlock')
   })
 }

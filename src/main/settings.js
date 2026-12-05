@@ -51,6 +51,12 @@ const ALLOWED_REMINDER_ICONS = [
   'Timer',
 ]
 
+const BUILTIN_DEFAULT_INTERVALS = {
+  water: 45,
+  eyeRest: 20,
+  movementBreak: 60,
+}
+
 const DEFAULT_REMINDERS_LIST = [
   {
     id: 'water',
@@ -58,7 +64,7 @@ const DEFAULT_REMINDERS_LIST = [
     name: 'Drink water',
     icon: 'Droplet',
     message: 'Stay hydrated with a sip of water.',
-    intervalMinutes: null,
+    intervalMinutes: BUILTIN_DEFAULT_INTERVALS.water,
     enabled: true,
     order: 0,
   },
@@ -68,7 +74,7 @@ const DEFAULT_REMINDERS_LIST = [
     name: 'Rest your eyes',
     icon: 'Eye',
     message: '20-20-20 rule: look 20 feet away for 20 seconds.',
-    intervalMinutes: null,
+    intervalMinutes: BUILTIN_DEFAULT_INTERVALS.eyeRest,
     enabled: true,
     order: 1,
   },
@@ -78,7 +84,7 @@ const DEFAULT_REMINDERS_LIST = [
     name: 'Movement break',
     icon: 'Footprints',
     message: 'Stand up, stretch your muscles, and take a quick walk.',
-    intervalMinutes: null,
+    intervalMinutes: BUILTIN_DEFAULT_INTERVALS.movementBreak,
     enabled: true,
     order: 2,
   },
@@ -242,7 +248,7 @@ const DEFAULT_SETTINGS = {
   reminderSnoozeDuration: 5,
   reminderAutoSnoozeLimit: 3,
   reminderShowMissed: true,
-  reminderGroupSimilar: true,
+  reminderBuiltinIntervalsMigrated: true,
 
   /** Whether Screen Buddy cards (reminders, hunger, music) are enabled */
   notificationsEnabled: true,
@@ -369,6 +375,10 @@ function loadSettings() {
         delete saved.stayPut
         needsSave = true
       }
+      if ('reminderGroupSimilar' in saved) {
+        delete saved.reminderGroupSimilar
+        needsSave = true
+      }
     }
 
     // Backwards compatibility migration: merge old 'posture' and 'stretch' into 'movementBreak'
@@ -387,7 +397,33 @@ function loadSettings() {
     // Migration for remindersList: ensure builtins exist, sync with saved.reminders, limit custom to 20
     if (saved && typeof saved === 'object') {
       const hadRemindersList = Array.isArray(saved.remindersList)
+      const globalInterval = typeof saved.intervalMinutes === 'number'
+        ? saved.intervalMinutes
+        : DEFAULT_SETTINGS.intervalMinutes
       saved.remindersList = sanitizeRemindersList(saved.remindersList, saved.reminders)
+      if (!hadRemindersList && globalInterval !== 20) {
+        // Legacy config without remindersList but with a user-customized global interval:
+        // keep built-ins following the custom global interval.
+        saved.remindersList = saved.remindersList.map((item) => (
+          item.type === 'builtin' ? { ...item, intervalMinutes: null } : item
+        ))
+      }
+      if (saved.reminderBuiltinIntervalsMigrated !== true) {
+        if (globalInterval === 20) {
+          saved.remindersList = saved.remindersList.map((item) => {
+            if (
+              item.type === 'builtin' &&
+              (item.intervalMinutes === null || item.intervalMinutes === undefined) &&
+              BUILTIN_DEFAULT_INTERVALS[item.id] !== undefined
+            ) {
+              return { ...item, intervalMinutes: BUILTIN_DEFAULT_INTERVALS[item.id] }
+            }
+            return item
+          })
+        }
+        saved.reminderBuiltinIntervalsMigrated = true
+        needsSave = true
+      }
       if (!saved.reminders) {
         saved.reminders = {}
       }
@@ -591,7 +627,7 @@ function validateSettingsUpdate(patch) {
       case 'reminderSound':
       case 'reminderCatAnimation':
       case 'reminderShowMissed':
-      case 'reminderGroupSimilar':
+      case 'reminderBuiltinIntervalsMigrated':
       case 'reduceResourceUsage':
       case 'pauseAnimationIdle':
       case 'limitBackgroundCpu':
@@ -639,6 +675,7 @@ function validateSettingsUpdate(patch) {
       case 'notificationPosition':
       case 'notificationMode':
       case 'notificationAppBlocklist':
+      case 'reminderGroupSimilar':
       case 'allowCustomCss': {
         // Dropped / ignored
         break
@@ -1015,6 +1052,7 @@ function deepMerge(defaults, override) {
 
 module.exports = {
   ALLOWED_REMINDER_ICONS,
+  BUILTIN_DEFAULT_INTERVALS,
   DEFAULT_REMINDERS_LIST,
   DEFAULT_SETTINGS,
   loadSettings,

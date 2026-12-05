@@ -48,6 +48,7 @@ import {
   resolveWakePose,
   shouldPlayMeow,
   getRoamBlockAction,
+  filterIdleActivitiesForStayPut,
 } from '../walkPlanner'
 
 export {
@@ -134,7 +135,7 @@ export const LIFE_CHAINS = [
   { id: 'nap_elsewhere', baseWeight: 5, isChain: true },
 ]
 
-export function getIdleWeights(mood = null, energy = 100, date = new Date()) {
+export function getIdleWeights(mood = null, energy = 100, date = new Date(), options = {}) {
   const mods = moodModifiers(mood)
   const period = getTimeOfDayPeriod(date)
   const shift = TIME_OF_DAY_SHIFT
@@ -220,7 +221,8 @@ export function getIdleWeights(mood = null, energy = 100, date = new Date()) {
     { id: 'run_burst', pose: 'run_burst', isChain: true, weight: runBurstWeight },
     { id: 'nap_elsewhere', pose: 'nap_elsewhere', isChain: true, weight: napElsewhereWeight },
   ]
-  return base.filter((item) => item.weight > 0)
+  const active = base.filter((item) => item.weight > 0)
+  return options?.stayPut ? filterIdleActivitiesForStayPut(active) : active
 }
 
 // Click vs drag distinction
@@ -430,6 +432,7 @@ export default function Mascot({
   const cancelActiveLifeChainRef = useRef(null)
   const scheduleStandSafetyNetRef = useRef(null)
   const executeChainMoveRef = useRef(null)
+  const unbindDragPointerListenersRef = useRef(null)
   const beginSmoothWalkStopRef = useRef(null)
   const currentDrawnAnimRef = useRef('idle')
   const shownListenersRef = useRef(new Set())
@@ -653,6 +656,7 @@ export default function Mascot({
     !isCareActive
   )
   const isRoamBlocked = Boolean(
+    paused ||
     isReminder ||
     pomodoroCelebrating ||
     chatState !== 'idle' ||
@@ -713,7 +717,52 @@ export default function Mascot({
     if (paused && !wasPaused) {
       if (isDebugRef.current) console.log('[life] pause: pausing mascot')
       clearTimeout(roamTimeoutRef.current)
+      roamTimeoutRef.current = null
       walkTweenRef.current = null
+      setWalkMs(0)
+      activeCallIdRef.current = null
+      window.api?.notifyCallWalkState?.(null)
+      if (callWalkTimeoutRef.current) {
+        if (typeof callWalkTimeoutRef.current === 'function') {
+          callWalkTimeoutRef.current()
+        } else {
+          clearTimeout(callWalkTimeoutRef.current)
+        }
+        callWalkTimeoutRef.current = null
+      }
+      if (chaseStartTimeoutRef.current) {
+        clearTimeout(chaseStartTimeoutRef.current)
+        chaseStartTimeoutRef.current = null
+      }
+      if (chaseRafRef.current) {
+        cancelAnimationFrame(chaseRafRef.current)
+        chaseRafRef.current = null
+      }
+      isChasingRef.current = false
+      chaseFlippedRef.current = null
+      if (fallRafRef.current) {
+        cancelAnimationFrame(fallRafRef.current)
+        fallRafRef.current = null
+        setFalling(false)
+      }
+      if (draggingRef.current || dragPointerDownRef.current || dragStartedRef.current || isStartingDragRef.current) {
+        unbindDragPointerListenersRef.current?.()
+        if (dragPointerIdRef.current != null) {
+          try {
+            containerRef.current?.releasePointerCapture(dragPointerIdRef.current)
+          } catch (_) {
+            /* ignore */
+          }
+          dragPointerIdRef.current = null
+        }
+        dragExpandingRef.current = false
+        dragEndingRef.current = false
+        dragPointerDownRef.current = false
+        dragStartedRef.current = false
+        isStartingDragRef.current = false
+        draggingRef.current = false
+        setDragging(false)
+      }
       cancelActiveLifeChainRef.current?.('paused')
       if (poseRef.current !== 'sleep' && !wakingUpRef.current) {
         postureRef.current = 'sit'
@@ -1337,6 +1386,10 @@ export default function Mascot({
   }) => {
     if (token && chainTokenRef.current !== token) return
     if (gen && gen !== roamGenRef.current) return
+    if (pausedRef.current || roamBlockedRef.current) {
+      onAbort?.('paused')
+      return
+    }
     if (stayPutRef.current) {
       onAbort?.('stay put')
       return
@@ -1517,8 +1570,10 @@ export default function Mascot({
 
       walkCyclesCompletedRef.current = 0
       const startNow = performance.now()
+      const moveSource = kind || (anim === 'run' ? 'run' : 'roam')
+      console.log(`[move] start source=${moveSource} anim=${anim} from=(${Math.round(posRef.current.x)},${Math.round(posRef.current.y)}) to=(${Math.round(targetX)},${Math.round(posRef.current.y)}) dist=${Math.round(realDist)}`)
       walkTweenRef.current = {
-        kind: kind || (anim === 'run' ? 'run' : 'roam'),
+        kind: moveSource,
         anim,
         startX: posRef.current.x,
         targetX,
@@ -1605,6 +1660,9 @@ export default function Mascot({
   executeChainMoveRef.current = executeChainMove
 
   const startLifeChain = useCallback((chainId, isDebugOverride = false, forcedActionX = null) => {
+    if (pausedRef.current) {
+      return false
+    }
     if (activeCallIdRef.current != null || walkTweenRef.current?.kind === 'call') {
       if (isDebugRef.current) console.log(`[life] chain ${chainId} abort call walk active`)
       return false
@@ -1635,7 +1693,7 @@ export default function Mascot({
       if (isDebugRef.current) console.log(`[life] chain ${chainId} abort not seated idle (pose=${poseRef.current}, posture=${postureRef.current})`)
       return false
     }
-    if (mediaPlayingRef.current && (chainId === 'nap_elsewhere' || chainId === 'sleep')) {
+    if (mediaPlayingRef.current && (chainId === 'nap_elsewhere' || chainId === 'nap_in_place' || chainId === 'sleep')) {
       if (isDebugRef.current) console.log(`[life] chain ${chainId} abort sleep chain blocked during music`)
       return false
     }
@@ -1906,6 +1964,14 @@ export default function Mascot({
           setPose('idle')
           endChain('complete')
         })
+      })
+    } else if (chainId === 'nap_in_place') {
+      advanceStep(1, () => {
+        if (isDebugRef.current) console.log('[life] chain nap_in_place step 1 sleep')
+        setWalkMs(0)
+        poseRef.current = 'sleep'
+        setPose('sleep')
+        endChain('complete')
       })
     } else if (chainId === 'nap_elsewhere') {
       advanceStep(1, () => {
@@ -2545,13 +2611,14 @@ export default function Mascot({
   useEffect(() => {
     if (!displayGeometry) return
     requestAnimationFrame(() => {
-      if (draggingRef.current || fallRafRef.current) return;
+      if (draggingRef.current || fallRafRef.current || pausedRef.current) return;
       const { x: clampedX, y: floorY } = clampToViewport(posRef.current.x, 999999)
       if (clampedX !== posRef.current.x) {
         posRef.current = { x: clampedX, y: posRef.current.y }
         setX(clampedX)
       }
       if (posRef.current.y < floorY - 5) {
+        console.log(`[move] start source=spawn_fall from=(${Math.round(posRef.current.x)},${Math.round(posRef.current.y)}) to=(${Math.round(posRef.current.x)},${Math.round(floorY)})`)
         setFalling(true)
         poseRef.current = 'fall'
         setPose('fall')
@@ -2610,7 +2677,7 @@ export default function Mascot({
   // ── Typing Activity Listener ──────────────────────────────────────────────
   useEffect(() => {
     const unsub = window.api.on('typing:activity', () => {
-      if (draggingRef.current || isReminder || pomodoroCelebrating) {
+      if (pausedRef.current || draggingRef.current || isReminder || pomodoroCelebrating) {
         return
       }
       
@@ -2834,11 +2901,12 @@ export default function Mascot({
         const waY = geom.workArea.y
         const cX = Math.round(waX + screenW / 2)
         const cY = Math.round(waY + screenH / 2)
-        if (window.api?.setWindowMode) {
+        if (!pausedRef.current && window.api?.setWindowMode) {
+          console.log(`[move] start source=treatment from=(${Math.round(posRef.current.x)},${Math.round(posRef.current.y)}) to=(${cX},${cY})`)
           window.api.setWindowMode('treatment', cX, cY).then(() => {
             setTreatmentWindowReady(true)
           })
-        } else {
+        } else if (!pausedRef.current) {
           setTreatmentWindowReady(true)
         }
       }
@@ -2847,8 +2915,9 @@ export default function Mascot({
       if (reminderState === REMINDER_STATE.IDLE_COUNTING && savedPosRef.current) {
         const saved = savedPosRef.current
         savedPosRef.current = null
-        if (!draggingRef.current && !dragPointerDownRef.current) {
+        if (!draggingRef.current && !dragPointerDownRef.current && !pausedRef.current) {
           // Returned from big treatment: resume at saved position
+          console.log(`[move] start source=treatment_restore to=(${Math.round(saved.x)},${Math.round(saved.y)})`)
           posRef.current = saved
           setX(saved.x)
           setY(saved.y)
@@ -2885,7 +2954,7 @@ export default function Mascot({
         notificationVisible,
         hungerSit: isHungerSit,
         isCareActive,
-        effectiveIdlePaused,
+        effectiveIdlePaused: effectiveIdlePaused || Boolean(paused),
         hasActiveCall: activeCallIdRef.current != null,
         dragging: draggingRef.current || dragPointerDownRef.current,
       })
@@ -2943,18 +3012,38 @@ export default function Mascot({
 
     const walkOnce = () => {
       if (gen !== roamGenRef.current) return
+      if (pausedRef.current || roamBlockedRef.current) {
+        return
+      }
       if (stayPutRef.current) {
+        if (
+          !effectiveIdlePausedRef.current &&
+          !draggingRef.current &&
+          !dragPointerDownRef.current &&
+          poseRef.current === 'idle' &&
+          !oneShotPoseRef.current &&
+          !isChainActiveRef.current &&
+          !walkTweenRef.current &&
+          !mediaPlayingRef.current
+        ) {
+          const mods = moodModifiers(moodRef.current)
+          const idleFor = Date.now() - lastInteractRef.current
+          const sleepChance = isLowBatteryRef.current ? Math.min(1, SLEEP_CHANCE * 2) : SLEEP_CHANCE
+          const effectiveSleepAfterMs = SLEEP_AFTER_MS * mods.sleepDelay
+          if (idleFor >= effectiveSleepAfterMs && Math.random() < sleepChance) {
+            setWalkMs(0)
+            poseRef.current = 'sleep'
+            setPose('sleep')
+            if (isDebugRef.current) {
+              console.log('[Mascot] Roam outcome: started sleep (stay put)')
+            }
+            return
+          }
+        }
         if (isDebugRef.current) {
           console.log('[Mascot] Roam outcome: blocked by guard (stay put), next attempt in 5000ms')
         }
         later(walkOnce, 5000)
-        return
-      }
-      if (roamBlockedRef.current) {
-        if (isDebugRef.current) {
-          console.log('[Mascot] Roam outcome: blocked by guard (roam blocked), next attempt in 2000ms')
-        }
-        later(walkOnce, 2000)
         return
       }
       if (effectiveIdlePausedRef.current) {
@@ -3263,7 +3352,7 @@ export default function Mascot({
         clearTimeout(idleBehaviorTimeoutRef.current)
       }
     }
-  }, [isReminder, roamEpoch, measure, pomodoroCelebrating, chatState, notificationVisible, wakeUp, isRoamBlocked, isCareActive, effectiveIdlePaused, isHungerSit])
+  }, [isReminder, roamEpoch, measure, pomodoroCelebrating, chatState, notificationVisible, wakeUp, isRoamBlocked, isCareActive, effectiveIdlePaused, isHungerSit, paused])
 
   // ── Part 2: Idle Life Scheduler (every 10–25s) ────────────────────────────
   useEffect(() => {
@@ -3285,7 +3374,7 @@ export default function Mascot({
       else if (oneShotPoseRef.current) blockReason = `oneShot is ${oneShotPoseRef.current}`
       else if (walkTweenRef.current) blockReason = 'walking/roaming'
       else if (draggingRef.current || dragPointerDownRef.current) blockReason = 'dragging'
-      else if (roamBlockedRef.current) blockReason = 'roam blocked'
+      else if (pausedRef.current || roamBlockedRef.current) blockReason = 'roam blocked'
 
       if (blockReason) {
         const retryDelay = randBetween(3000, 5000)
@@ -3355,7 +3444,7 @@ export default function Mascot({
             isKnockoffActiveRef.current = false
           })
           return nextDelay
-        } else if (!roamBlockedRef.current) {
+        } else if (!roamBlockedRef.current && !stayPutRef.current) {
           ensureStandingRef.current?.(null, () => {
             if (roamBlockedRef.current || draggingRef.current || dragPointerDownRef.current) {
               scheduleStandSafetyNetRef.current?.()
@@ -3418,9 +3507,10 @@ export default function Mascot({
         }
       }
 
-      const allWeights = getIdleWeights(moodRef.current, statsRef.current?.energy ?? 100, new Date())
+      const isStayPut = Boolean(stayPutRef.current)
+      const allWeights = getIdleWeights(moodRef.current, statsRef.current?.energy ?? 100, new Date(), { stayPut: isStayPut })
       let pool = allWeights
-      if (isBored) {
+      if (isBored && !isStayPut) {
         const movementIds = new Set(['patrol', 'walk_then_act', 'stretch_in_place'])
         const canRun = (statsRef.current?.energy ?? 100) >= 45 && moodRef.current !== 'Sleepy' && moodRef.current !== 'Lonely' && moodRef.current !== 'Annoyed'
         if (canRun) movementIds.add('run_burst')
@@ -3450,9 +3540,9 @@ export default function Mascot({
         }
         startLifeChainRef.current?.(selected.id)
       } else {
-        // 40% of the time a seated action is chosen it is turned into walk_then_act
+        // 40% of the time a seated action is chosen it is turned into walk_then_act (only when not Stay put)
         const allowedWalkActions = ['toyplay', 'groom', 'yawn', 'curious']
-        const canConvert = allowedWalkActions.includes(selected.pose) && !(moodRef.current === 'Annoyed' && selected.pose === 'toyplay')
+        const canConvert = !isStayPut && allowedWalkActions.includes(selected.pose) && !(moodRef.current === 'Annoyed' && selected.pose === 'toyplay')
         if (Math.random() < 0.40 && canConvert) {
           lastIdleBehaviorRef.current = 'walk_then_act'
           if (isDebugRef.current) {
@@ -3506,8 +3596,10 @@ export default function Mascot({
     const absX = Math.abs(offset.x)
     if (absX < 100 || absX > 300 || Math.abs(offset.y) > 300) return
 
-    // Eligible: cat is idle, not dragging, not in reminder/chat/walk, not chasing, cooldown 30s, not in calm window
+    // Eligible: cat is idle, not dragging, not in reminder/chat/walk, not chasing, not stayPut/paused, cooldown 30s
     if (
+      stayPutRef.current ||
+      pausedRef.current ||
       isChainActiveRef.current ||
       poseRef.current !== 'idle' ||
       oneShotPoseRef.current ||
@@ -3589,8 +3681,12 @@ export default function Mascot({
     // Smoothly move window towards cursor position using rAF tween over ~400ms with ease-out
     chaseStartTimeoutRef.current = setTimeout(() => {
       chaseStartTimeoutRef.current = null
+      if (stayPutRef.current || pausedRef.current || draggingRef.current || dragPointerDownRef.current) {
+        return
+      }
       const startTime = performance.now()
       const leapDist = Math.abs(lockedTargetX - lockedStartX)
+      console.log(`[move] start source=chase from=(${Math.round(lockedStartX)},${Math.round(posRef.current.y)}) to=(${Math.round(lockedTargetX)},${Math.round(posRef.current.y)}) dist=${Math.round(leapDist)}`)
       const speedFactor = typeof catAnimationSpeedRef.current === 'number'
         ? catAnimationSpeedRef.current
         : (SPEED_FACTORS[catAnimationSpeedRef.current] || 1.0)
@@ -3603,7 +3699,7 @@ export default function Mascot({
       let chaseIpcCount = 0
 
       const step = (tNow) => {
-        if (draggingRef.current || dragPointerDownRef.current) {
+        if (draggingRef.current || dragPointerDownRef.current || pausedRef.current || stayPutRef.current) {
           chaseRafRef.current = null
           return
         }
@@ -3787,6 +3883,11 @@ export default function Mascot({
     }
 
     const unsub = window.api?.on?.('mascot:call', (payload) => {
+      if (pausedRef.current) {
+        activeCallIdRef.current = null
+        window.api?.notifyCallWalkState?.(null)
+        return
+      }
       if (stayPutRef.current) {
         console.log('[call] ignored: stay put')
         activeCallIdRef.current = null
@@ -3899,6 +4000,8 @@ export default function Mascot({
 
       const startCallMovement = () => {
         if (callId != null && activeCallIdRef.current !== callId) return
+        if (pausedRef.current || stayPutRef.current) return
+        console.log(`[move] start source=call from=(${Math.round(posRef.current.x)},${Math.round(posRef.current.y)}) to=(${Math.round(targetX)},${Math.round(posRef.current.y)}) dist=${Math.round(dist)}`)
         setWalkMs(duration)
         triggerAccentRef.current('is-stretch')
         walkCyclesCompletedRef.current = 0
@@ -4067,6 +4170,7 @@ export default function Mascot({
     document.removeEventListener('lostpointercapture', onLostPointerCapture, true)
     window.removeEventListener('blur', onWindowBlur, true)
   }
+  unbindDragPointerListenersRef.current = unbindDragPointerListeners
 
   const bindGlobalPointerListeners = () => {
     document.addEventListener('pointermove', onDocPointerMove, true)
@@ -4113,7 +4217,8 @@ export default function Mascot({
   }
 
   const startDrag = async (event) => {
-    if (isBigTreatmentRef.current) return
+    if (pausedRef.current || isBigTreatmentRef.current) return
+    console.log(`[move] start source=drag from=(${Math.round(posRef.current.x)},${Math.round(posRef.current.y)})`)
     isStartingDragRef.current = true
     dragStartedRef.current = true
     dragPointerIdRef.current = event.pointerId
@@ -4358,6 +4463,7 @@ export default function Mascot({
     const isFalling = finalPos.y < floorY - 5
 
     if (isFalling) {
+      console.log(`[move] start source=gravity_fall from=(${Math.round(posRef.current.x)},${Math.round(posRef.current.y)}) to=(${Math.round(posRef.current.x)},${Math.round(floorY)})`)
       setFalling(true)
       poseRef.current = 'fall'
       setPose('fall')
@@ -4366,7 +4472,7 @@ export default function Mascot({
 
       let lastTime = performance.now()
       const fallStep = (time) => {
-        if (draggingRef.current || dragPointerDownRef.current || isReminder) {
+        if (draggingRef.current || dragPointerDownRef.current || isReminder || pausedRef.current) {
           setFalling(false)
           if (fallRafRef.current) cancelAnimationFrame(fallRafRef.current)
           fallRafRef.current = null
@@ -4391,7 +4497,11 @@ export default function Mascot({
           setPose('idle')
           triggerAccentRef.current('is-squash')
           setRoamEpoch((n) => n + 1)
-          window.api?.persistPosition?.(posRef.current.x, newY)
+          if (stayPutRef.current) {
+            requestMascotWindowMode(posRef.current.x, newY)
+          } else {
+            window.api?.persistPosition?.(posRef.current.x, newY)
+          }
           if (fallRafRef.current) cancelAnimationFrame(fallRafRef.current)
           fallRafRef.current = null
         } else {
@@ -4582,6 +4692,7 @@ export default function Mascot({
   }
 
   const handlePointerDown = (event) => {
+    if (pausedRef.current) return
     window.api?.reportActivity?.()
     if (event.target.closest?.('.mascot-reminder-card')) return
     if (isBigTreatment || isBigTreatmentRef.current) return
@@ -5620,7 +5731,7 @@ export default function Mascot({
   // During drag the window is fullscreen and the cat is positioned via CSS
   // transform, so we skip Hyprland window movement.
   useEffect(() => {
-    if (window.api?.moveWindow && !draggingRef.current) {
+    if (window.api?.moveWindow && !draggingRef.current && !pausedRef.current) {
       const rx = Math.round(targetX)
       const ry = Math.round(targetY)
       if (!Number.isFinite(rx) || !Number.isFinite(ry)) {
