@@ -65,19 +65,6 @@ contextBridge.exposeInMainWorld('api', {
   getShortcutStatus: () => safeInvoke('shortcuts:get-status'),
   getCapabilities: () => safeInvoke('platform:capabilities'),
 
-  // ── Mouse hit-region ──────────────────────────────────────────────────────
-
-  /**
-   * Call when the pointer enters the interactive mascot/UI area.
-   * Main process disables click-through so clicks are captured.
-   */
-  mouseEnterInteractive: () => safeSend('mouse:enter-interactive'),
-
-  /**
-   * Call when the pointer leaves the interactive area.
-   * Main process re-enables click-through.
-   */
-  mouseLeaveInteractive: () => safeSend('mouse:leave-interactive'),
   setEyeTrackingActive: (active) => safeSend('mascot:eye-tracking-active', active),
 
   moveWindow: (x, y) => safeSend('window:move', x, y),
@@ -116,15 +103,6 @@ contextBridge.exposeInMainWorld('api', {
   /** Set stay put state */
   setStayPut: (val) => safeSend('stay-put:set', val),
 
-  /** Toggle stay put state */
-  toggleStayPut: () => safeSend('stay-put:toggle'),
-
-  /**
-   * Notify the main process of the current pause state (backwards compatibility).
-   * @param {boolean} paused
-   */
-  setPaused: (paused) => safeSend('pause:set', paused),
-
   // ── Timer status ──────────────────────────────────────────────────────────
 
   /**
@@ -151,6 +129,9 @@ contextBridge.exposeInMainWorld('api', {
   chat: {
     send: (message) => safeInvoke('chat:send', message),
     setState: (state) => safeSend('chat:state', state),
+    captureText: () => safeInvoke('chat:capture-text'),
+    captureScreen: () => safeInvoke('chat:capture-screen'),
+    clearAttachment: () => safeInvoke('chat:clear-attachment'),
   },
 
   // ── Push events from main → renderer ─────────────────────────────────────
@@ -182,6 +163,7 @@ contextBridge.exposeInMainWorld('api', {
       'power:unlock-screen',
       'power:idle',
       'media:status',
+      'app:focus-changed',
       'typing:activity',
       'chat:open',
       'notification:visible',

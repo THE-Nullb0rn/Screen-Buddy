@@ -1,8 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react'
 import defaultManifest from '../assets/cat-sprite/manifest.json'
 import defaultSheetSrc from '../assets/cat-sprite/spritesheet.png'
-import listeningSheetSrc from '../assets/cat-sprite/cat_listening_spritesheet.png'
-import listeningManifest from '../assets/cat-sprite/listening-manifest.json'
 import animsManifest from '../assets/cat-sprite/anims/anims.json'
 import './SpriteAnimator.css'
 
@@ -164,17 +162,6 @@ export const SPEED_FACTORS = {
   fast: 2,
 }
 
-// Fallbacks for LISTENING mode where new art is not yet provided
-export const LISTENING_FALLBACKS = {
-  curious: 'idle',
-  purr: 'pet',
-  sad: 'idle',
-  annoyed: 'idle',
-  toyplay: 'play',
-  drink: 'eat',
-  crouchpounce: 'pounce',
-}
-
 // Draw-time / display vertical offsets for animations that need headroom adjustment
 export const DISPLAY_OFFSET_Y = {
   fall: 34,
@@ -189,23 +176,12 @@ export const DISPLAY_OFFSET_X = {
 export const drawTracer = []
 const MAX_TRACER_SIZE = 40
 
-export function resolveAnimation(name, isListening = false, useHeadphones = false) {
+export function resolveAnimation(name, useHeadphones = false) {
   if (!name) return { type: 'strip', name: 'idle', isHeadphones: false, config: animsManifest.animations?.idle }
 
   let animName = name
   if (animName === 'crouch' || animName === 'pounce') {
     animName = 'crouchpounce'
-  }
-
-  if (isListening) {
-    if (listeningManifest.animations[animName]) {
-      return { type: 'sheet', name: animName }
-    }
-    const fallback = LISTENING_FALLBACKS[animName] || LISTENING_FALLBACKS[name]
-    if (fallback && listeningManifest.animations[fallback]) {
-      return { type: 'sheet', name: fallback }
-    }
-    return { type: 'sheet', name: 'idle' }
   }
 
   // Headphone strip lookup with clean fallback
@@ -222,7 +198,7 @@ export function resolveAnimation(name, isListening = false, useHeadphones = fals
     return { type: 'sheet', name: 'idle-old' }
   }
 
-  // Non-listening cat: check per-animation strip
+  // Check per-animation strip
   const strip = animsManifest.animations?.[animName]
   if (strip) {
     return { type: 'strip', name: animName, isHeadphones: false, config: strip }
@@ -239,12 +215,12 @@ export function resolveAnimation(name, isListening = false, useHeadphones = fals
   return { type: 'strip', name: 'idle', isHeadphones: false, config: animsManifest.animations?.idle }
 }
 
-export function getAssetKey(resolved, isListening = false, customSheet = null) {
+export function getAssetKey(resolved, customSheet = null) {
   if (!resolved) return 'strip:idle'
   if (resolved.type === 'strip') {
     return resolved.isHeadphones ? `strip:hp:${resolved.name}` : `strip:${resolved.name}`
   }
-  const sheetName = isListening ? 'listening' : (customSheet ? 'custom' : (resolved.name || 'default'))
+  const sheetName = customSheet ? 'custom' : (resolved.name || 'default')
   return `sheet:${sheetName}`
 }
 
@@ -687,16 +663,10 @@ function getEyeShiftedCanvas(imageSrc, img, cellW, cellH, col, row, dx, dy, isSt
     return offscreen
   } else {
     // Old logic for old spritesheet
-    const isListening = (imageSrc || '').includes('listening')
-    const eyeBoxes = isListening
-      ? [
-          { minX: 99, maxX: 122, minY: 204, maxY: 223 },
-          { minX: 124, maxX: 142, minY: 204, maxY: 223 },
-        ]
-      : [
-          { minX: 104, maxX: 145, minY: 191, maxY: 219 },
-          { minX: 147, maxX: 172, minY: 193, maxY: 219 },
-        ]
+    const eyeBoxes = [
+      { minX: 104, maxX: 145, minY: 191, maxY: 219 },
+      { minX: 147, maxX: 172, minY: 193, maxY: 219 },
+    ]
 
     for (const box of eyeBoxes) {
       for (let y = box.minY; y <= box.maxY; y++) {
@@ -780,12 +750,6 @@ export default function SpriteAnimator({
   onShownRef.current = onShown
   const lastShownAssetKeyRef = useRef(null)
 
-  const isListeningMode = Boolean(
-    spritesheet === listeningSheetSrc ||
-    manifest === listeningManifest ||
-    (typeof spritesheet === 'string' && spritesheet.includes('listening'))
-  )
-
   const desiredHeadphones = Boolean(useHeadphones)
   const desiredHeadphonesRef = useRef(desiredHeadphones)
   desiredHeadphonesRef.current = desiredHeadphones
@@ -821,15 +785,15 @@ export default function SpriteAnimator({
     onAnimationEnd?.(anim)
   }, [onAnimationEnd])
 
-  const targetResolved = resolveAnimation(animation, isListeningMode, effectiveHeadphones)
-  const targetAssetKey = getAssetKey(targetResolved, isListeningMode, spritesheet)
+  const targetResolved = resolveAnimation(animation, effectiveHeadphones)
+  const targetAssetKey = getAssetKey(targetResolved, spritesheet)
 
   // Image references for seamless switching (no blank flash)
   const currentImgRef = useRef(null)
   const [activeAsset, setActiveAsset] = useState(() => {
-    const initialResolved = resolveAnimation(animation, isListeningMode, effectiveHeadphones)
+    const initialResolved = resolveAnimation(animation, effectiveHeadphones)
     const initialIsStrip = initialResolved.type === 'strip'
-    const initialKey = getAssetKey(initialResolved, isListeningMode, spritesheet)
+    const initialKey = getAssetKey(initialResolved, spritesheet)
     return {
       animName: initialResolved.name,
       isStrip: initialIsStrip,
@@ -844,12 +808,12 @@ export default function SpriteAnimator({
   // Load strip or old sheet
   useEffect(() => {
     let cancelled = false
-    const targetResolvedAnim = resolveAnimation(animation, isListeningMode, effectiveHeadphones)
+    const targetResolvedAnim = resolveAnimation(animation, effectiveHeadphones)
     const targetIsStrip = targetResolvedAnim.type === 'strip'
     const targetName = targetResolvedAnim.name
     const targetConfig = targetIsStrip ? targetResolvedAnim.config : null
     const targetIsHp = Boolean(targetResolvedAnim.isHeadphones)
-    const targetKey = getAssetKey(targetResolvedAnim, isListeningMode, spritesheet)
+    const targetKey = getAssetKey(targetResolvedAnim, spritesheet)
     let registeredUrl = null
 
     if (targetIsStrip) {
@@ -875,7 +839,7 @@ export default function SpriteAnimator({
         })
       })
     } else {
-      const sheetSrc = isListeningMode ? listeningSheetSrc : (spritesheet || defaultSheetSrc)
+      const sheetSrc = spritesheet || defaultSheetSrc
       const unsub = getOldSheetImage(sheetSrc, (img) => {
         if (cancelled || !img) return
         currentImgRef.current = img
@@ -900,7 +864,7 @@ export default function SpriteAnimator({
       cancelled = true
       if (registeredUrl) activeUrls.delete(registeredUrl)
     }
-  }, [animation, isListeningMode, spritesheet, effectiveHeadphones])
+  }, [animation, spritesheet, effectiveHeadphones])
 
   const lastLoggedRef = useRef({ anim: null, variant: null })
   useEffect(() => {
@@ -913,14 +877,12 @@ export default function SpriteAnimator({
       let reason = 'not_requested'
       if (activeAsset.isHeadphones) {
         reason = effectiveHeadphones ? 'active' : 'fallback'
-      } else if (isListeningMode) {
-        reason = 'listening_sheet'
       } else if (effectiveHeadphones && !animsManifest.headphones?.[currentAnim]) {
         reason = 'no_hp_strip'
       }
       console.log(`[headphones] anim=${currentAnim} variant=${currentVariant} reason=${reason}`)
     }
-  }, [activeAsset.animName, activeAsset.isHeadphones, isDebug, isListeningMode, effectiveHeadphones])
+  }, [activeAsset.animName, activeAsset.isHeadphones, isDebug, effectiveHeadphones])
 
   let eyeDx = 0
   let eyeDy = 0
@@ -948,7 +910,7 @@ export default function SpriteAnimator({
   const { currentFrame, cellWidth, cellHeight, columns } = useSpriteAnimation({
     animation: activeAsset.animName,
     assetKey: activeAsset.assetKey,
-    manifest: isListeningMode ? listeningManifest : manifest,
+    manifest,
     stripConfig: activeAsset.isStrip ? activeAsset.stripConfig : null,
     loop,
     onAnimationEnd: handleAnimationEnd,

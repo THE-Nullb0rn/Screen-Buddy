@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react'
-import { Droplet, Eye, Footprints, Timer, Briefcase, Utensils, Music, AlertCircle, Bell, Clock, Sparkles, Copy, Check } from 'lucide-react'
+import { Droplet, Eye, Footprints, Timer, Briefcase, Utensils, Music, AlertCircle, Bell, Clock, Sparkles, Copy, Check, Camera, FileText, X } from 'lucide-react'
 import NotificationBubble from './components/NotificationBubble'
 import './styles/theme.css'
 
@@ -117,6 +117,11 @@ export default function BubbleApp() {
   const [inputText, setInputText] = useState('')
   const [followUpText, setFollowUpText] = useState('')
   const [isFollowUpFocused, setIsFollowUpFocused] = useState(false)
+  const [attachmentPreview, setAttachmentPreview] = useState(null)
+  const attachmentPreviewRef = useRef(null)
+  attachmentPreviewRef.current = attachmentPreview
+  const [isCapturingAttachment, setIsCapturingAttachment] = useState(false)
+  const [captureError, setCaptureError] = useState(null)
   const [copyStatus, setCopyStatus] = useState(null)
   const copyStatusTimerRef = useRef(null)
   const chatInputRef = useRef(null)
@@ -150,6 +155,11 @@ export default function BubbleApp() {
       }
     } else {
       setInputText('')
+      if (cardState?.chatState === 'idle' || !cardState?.chatState) {
+        setAttachmentPreview(null)
+        setIsCapturingAttachment(false)
+        setCaptureError(null)
+      }
     }
   }, [cardState?.chatState, adjustTextareaHeight])
 
@@ -164,7 +174,93 @@ export default function BubbleApp() {
   }, [])
 
   const handleChatDismiss = useCallback(() => {
+    setAttachmentPreview(null)
+    setCaptureError(null)
+    setIsCapturingAttachment(false)
     window.api.bubble.action('chat:dismiss')
+  }, [])
+
+  const handleCaptureText = useCallback(async () => {
+    if (isCapturingAttachment || !window.api?.chat?.captureText) return
+    setIsCapturingAttachment(true)
+    setCaptureError(null)
+    window.api.bubble.action('chat:attachment-state', {
+      capturing: true,
+      hasAttachment: Boolean(attachmentPreviewRef.current),
+    })
+    try {
+      const res = await window.api.chat.captureText()
+      if (res?.ok && res.preview) {
+        setAttachmentPreview(res.preview)
+        window.api.bubble.action('chat:attachment-state', {
+          capturing: false,
+          hasAttachment: true,
+        })
+      } else {
+        if (res?.error) setCaptureError(res.error)
+        window.api.bubble.action('chat:attachment-state', {
+          capturing: false,
+          hasAttachment: Boolean(attachmentPreviewRef.current),
+        })
+      }
+    } catch (_) {
+      setCaptureError("This isn't possible here")
+      window.api.bubble.action('chat:attachment-state', {
+        capturing: false,
+        hasAttachment: Boolean(attachmentPreviewRef.current),
+      })
+    } finally {
+      setIsCapturingAttachment(false)
+      chatInputRef.current?.focus()
+    }
+  }, [isCapturingAttachment])
+
+  const handleCaptureScreen = useCallback(async () => {
+    if (isCapturingAttachment || !window.api?.chat?.captureScreen) return
+    setIsCapturingAttachment(true)
+    setCaptureError(null)
+    window.api.bubble.action('chat:attachment-state', {
+      capturing: true,
+      hasAttachment: Boolean(attachmentPreviewRef.current),
+    })
+    try {
+      const res = await window.api.chat.captureScreen()
+      if (res?.ok && res.preview) {
+        setAttachmentPreview(res.preview)
+        window.api.bubble.action('chat:attachment-state', {
+          capturing: false,
+          hasAttachment: true,
+        })
+      } else {
+        if (!res?.cancelled && res?.error) {
+          setCaptureError(res.error)
+        }
+        window.api.bubble.action('chat:attachment-state', {
+          capturing: false,
+          hasAttachment: Boolean(attachmentPreviewRef.current),
+        })
+      }
+    } catch (_) {
+      setCaptureError("This isn't possible here")
+      window.api.bubble.action('chat:attachment-state', {
+        capturing: false,
+        hasAttachment: Boolean(attachmentPreviewRef.current),
+      })
+    } finally {
+      setIsCapturingAttachment(false)
+      chatInputRef.current?.focus()
+    }
+  }, [isCapturingAttachment])
+
+  const handleRemoveAttachment = useCallback(() => {
+    setAttachmentPreview(null)
+    setCaptureError(null)
+    window.api.chat?.clearAttachment?.()
+    window.api.bubble.action('chat:attachment-state', {
+      capturing: false,
+      hasAttachment: false,
+    })
+    chatInputRef.current?.focus()
   }, [])
 
   const handleChatActivity = useCallback((hasText, force = false) => {
@@ -179,6 +275,8 @@ export default function BubbleApp() {
     if (cardState?.chatState === 'reply') {
       const isError = Boolean(cardState?.chatReply && (!cardState.chatReply.ok || cardState.chatReply.error))
       if (!isError) {
+        setAttachmentPreview(null)
+        setCaptureError(null)
         const timer = setTimeout(() => {
           if (followUpInputRef.current) {
             followUpInputRef.current.focus()
@@ -602,7 +700,7 @@ export default function BubbleApp() {
       {chatState === 'input' && (
         <div
           className="mascot-chat-input-wrap"
-          style={{ '--sb-bubble-bg': chatBg }}
+          style={chatCardStyle}
           onClick={(e) => {
             e.stopPropagation()
             handleChatActivity(Boolean(inputText.trim()), true)
@@ -610,10 +708,56 @@ export default function BubbleApp() {
           onPointerDown={(e) => e.stopPropagation()}
           onMouseMove={() => handleChatActivity(Boolean(inputText.trim()), false)}
         >
+          {attachmentPreview && (
+            <div className="mascot-chat-attachment-preview">
+              {attachmentPreview.kind === 'image' ? (
+                <div className="mascot-chat-attachment-preview__image-wrap">
+                  <img
+                    src={attachmentPreview.thumbnailDataUrl}
+                    alt="Screen capture preview"
+                    className="mascot-chat-attachment-preview__thumb"
+                  />
+                  <span className="mascot-chat-attachment-preview__meta">
+                    {attachmentPreview.width}×{attachmentPreview.height}
+                  </span>
+                </div>
+              ) : (
+                <div className="mascot-chat-attachment-preview__text-wrap">
+                  <div className="mascot-chat-attachment-preview__text">
+                    {attachmentPreview.previewText}
+                  </div>
+                  {attachmentPreview.truncated && (
+                    <div className="mascot-chat-attachment-preview__meta">
+                      Cut to 8,000 characters
+                    </div>
+                  )}
+                </div>
+              )}
+              <button
+                type="button"
+                className="mascot-chat-attachment-preview__remove"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  handleRemoveAttachment()
+                }}
+                aria-label="Remove attachment"
+                title="Remove attachment"
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
+
+          {captureError && (
+            <div className="mascot-chat-capture-error">
+              <AlertCircle size={12} aria-hidden="true" />
+              <span>{captureError}</span>
+            </div>
+          )}
+
           <textarea
             ref={chatInputRef}
             className="mascot-chat-input"
-            style={chatCardStyle}
             rows={1}
             placeholder="Talk to me..."
             value={inputText}
@@ -626,9 +770,10 @@ export default function BubbleApp() {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
                 const trimmed = inputText.trim()
-                if (trimmed) {
+                if (trimmed || attachmentPreview) {
                   handleChatSend(trimmed)
                   setInputText('')
+                  setCaptureError(null)
                 }
               } else if (e.key === 'Escape') {
                 e.preventDefault()
@@ -637,6 +782,33 @@ export default function BubbleApp() {
             }}
             onFocus={() => handleChatActivity(Boolean(inputText.trim()), true)}
           />
+
+          <div className="mascot-chat-input-actions">
+            <button
+              type="button"
+              className="mascot-chat-attach-btn"
+              disabled={isCapturingAttachment}
+              onClick={(e) => {
+                e.stopPropagation()
+                handleCaptureText()
+              }}
+            >
+              <FileText size={12} aria-hidden="true" />
+              <span>{window.api?.platform === 'win32' ? 'Clipboard' : 'Selection'}</span>
+            </button>
+            <button
+              type="button"
+              className="mascot-chat-attach-btn"
+              disabled={isCapturingAttachment}
+              onClick={(e) => {
+                e.stopPropagation()
+                handleCaptureScreen()
+              }}
+            >
+              <Camera size={12} aria-hidden="true" />
+              <span>Screen</span>
+            </button>
+          </div>
         </div>
       )}
 

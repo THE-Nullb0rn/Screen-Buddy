@@ -149,7 +149,7 @@ export function Row({ icon: Icon, label, hint, soon = false, children, className
         <div className="sb-row__text">
           <div className="sb-row__label-group">
             <span className="sb-row__label">{label}</span>
-            {soon && <span className="sb-soon-pill">Soon</span>}
+            {soon && <span className="sb-soon-pill">{typeof soon === 'string' ? soon : 'Soon'}</span>}
           </div>
           {hint && <span className="sb-row__hint">{hint}</span>}
         </div>

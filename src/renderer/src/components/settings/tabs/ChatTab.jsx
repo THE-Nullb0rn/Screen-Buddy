@@ -34,12 +34,6 @@ const TONE_OPTIONS = [
   { value: 'formal', label: 'Formal' },
 ]
 
-const WINDOW_STYLE_OPTIONS = [
-  { value: 'bubble', label: 'Speech Bubble' },
-  { value: 'compact', label: 'Compact Card' },
-  { value: 'expanded', label: 'Expanded Panel' },
-]
-
 export default function ChatTab({ settings, saveSettingsPatch }) {
   const currentSavedModel = settings.geminiModel || 'gemini-3.5-flash-lite'
   const isCustomModel = currentSavedModel !== 'gemini-3.5-flash-lite'
@@ -427,20 +421,6 @@ export default function ChatTab({ settings, saveSettingsPatch }) {
             onChange={(e) => saveSettingsPatch({ chatInputTimeoutSec: Number(e.target.value) })}
             disabled={settings.chatAutoHide === false}
             ariaLabel="Chat input auto-close"
-          />
-        </Row>
-        <Row
-          icon={Layers}
-          label="Window style"
-          hint="Visual style of the chat interface"
-          soon={true}
-        >
-          <Select
-            value={settings.chatWindowStyle || 'bubble'}
-            onChange={(e) => saveSettingsPatch({ chatWindowStyle: e.target.value })}
-            options={WINDOW_STYLE_OPTIONS}
-            disabled={true}
-            ariaLabel="Window style"
           />
         </Row>
         <Row

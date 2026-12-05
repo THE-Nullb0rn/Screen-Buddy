@@ -60,6 +60,8 @@ export default function App() {
 
   // ── Chat state ─────────────────────────────────────────────────────────────
   const [chatState, setChatState] = useState('idle') // 'idle' | 'input' | 'waiting' | 'reply'
+  const chatStateRef = useRef(chatState)
+  chatStateRef.current = chatState
   const [chatReply, setChatReply] = useState('')
   const [chatAnimPhase, setChatAnimPhase] = useState('done')
   const [isSystemIdle, setIsSystemIdle] = useState(false)
@@ -78,7 +80,6 @@ export default function App() {
     triggerReminder,
     dismissReminder,
     snoozeReminder,
-    countdown,
   } = useReminders({
     settings,
     paused: autoPaused,
@@ -100,7 +101,6 @@ export default function App() {
   // ── Hunger state ───────────────────────────────────────────────────────────
   const {
     hungerState,
-    hungerLevel,
     showHunger,
     feedSignal,
     handleFeed,
@@ -731,9 +731,24 @@ export default function App() {
         handleChatSend(payload)
       } else if (type === 'chat:retry') {
         const msg = (typeof payload === 'string' && payload.trim()) ? payload.trim() : lastUserMessageRef.current
-        if (msg) handleChatSend(msg)
+        if (msg || lastSendHadAttachmentRef.current) handleChatSend(msg || '')
       } else if (type === 'chat:dismiss') {
         handleChatDismiss()
+      } else if (type === 'chat:attachment-state') {
+        if (typeof payload?.capturing === 'boolean') {
+          isCapturingAttachmentRef.current = payload.capturing
+        }
+        if (typeof payload?.hasAttachment === 'boolean') {
+          hasPendingAttachmentRef.current = payload.hasAttachment
+        }
+        if (isCapturingAttachmentRef.current || hasPendingAttachmentRef.current) {
+          if (chatInputTimerRef.current) {
+            clearTimeout(chatInputTimerRef.current)
+            chatInputTimerRef.current = null
+          }
+        } else if (chatStateRef.current === 'input') {
+          resetChatInputTimer()
+        }
       } else if (type === 'chat:activity') {
         const hasText = typeof payload === 'boolean'
           ? payload
@@ -904,6 +919,9 @@ export default function App() {
   }, [handleChatDismiss])
 
   const lastUserMessageRef = useRef('')
+  const lastSendHadAttachmentRef = useRef(false)
+  const isCapturingAttachmentRef = useRef(false)
+  const hasPendingAttachmentRef = useRef(false)
   const chatSendRequestIdRef = useRef(0)
   const chatWaitingTimerRef = useRef(null)
 
@@ -914,7 +932,11 @@ export default function App() {
     if (typeof hasText === 'boolean') {
       hasUnsentTextRef.current = hasText
     }
-    if (chatInputTimerRef.current) clearTimeout(chatInputTimerRef.current)
+    if (chatInputTimerRef.current) {
+      clearTimeout(chatInputTimerRef.current)
+      chatInputTimerRef.current = null
+    }
+    if (isCapturingAttachmentRef.current || hasPendingAttachmentRef.current) return
     if (settingsRef.current?.chatAutoHide === false) return
     const rawTimeout = Number(settingsRef.current?.chatInputTimeoutSec)
     const baseSec = !isNaN(rawTimeout) ? Math.min(180, Math.max(15, rawTimeout)) : 60
@@ -954,6 +976,9 @@ export default function App() {
         if (chatInputTimerRef.current) clearTimeout(chatInputTimerRef.current)
       }
     } else if (chatState !== 'waiting') {
+      isCapturingAttachmentRef.current = false
+      hasPendingAttachmentRef.current = false
+      lastSendHadAttachmentRef.current = false
       if (chatWaitingTimerRef.current) {
         clearTimeout(chatWaitingTimerRef.current)
         chatWaitingTimerRef.current = null
@@ -962,11 +987,13 @@ export default function App() {
   }, [chatState, chatReply, resetChatInputTimer, startReplyDismissTimer])
 
   const handleChatSend = useCallback((message) => {
-    if (!message || typeof message !== 'string') return
-    const trimmed = message.trim()
-    if (!trimmed) return
+    const trimmed = typeof message === 'string' ? message.trim() : ''
+    if (!trimmed && !hasPendingAttachmentRef.current && !lastSendHadAttachmentRef.current) return
 
     lastUserMessageRef.current = trimmed
+    if (hasPendingAttachmentRef.current) {
+      lastSendHadAttachmentRef.current = true
+    }
     chatSendRequestIdRef.current += 1
     const currentRequestId = chatSendRequestIdRef.current
 
@@ -1006,6 +1033,8 @@ export default function App() {
         (replyData.text || typeof replyData === 'string')
       )
       if (isSuccess) {
+        hasPendingAttachmentRef.current = false
+        lastSendHadAttachmentRef.current = false
         playSound('chat_reply', {
           settings: settingsRef.current,
           paused: autoPausedRef.current,
@@ -1084,6 +1113,7 @@ export default function App() {
         catOpacity={settings.catOpacity}
         catAnimationSpeed={settings.catAnimationSpeed}
         mouseReaction={settings.mouseReaction}
+        appFocusReaction={Boolean(settings.appFocusReaction)}
         eyeTracking={Boolean(settings.eyeTracking)}
         stayPut={effectiveStayPut}
         paused={autoPaused}

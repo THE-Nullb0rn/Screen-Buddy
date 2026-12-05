@@ -33,6 +33,10 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
   const mediaHint = mediaDisabled && capabilities?.media?.reason
     ? capabilities.media.reason
     : 'React to background music or video playback'
+  const appFocusDisabled = capabilities?.appFocus?.available === false
+  const appFocusHint = appFocusDisabled && capabilities?.appFocus?.reason
+    ? capabilities.appFocus.reason
+    : 'React when you switch or focus an application window'
 
   const checkTypingPerm = useCallback(async () => {
     if (window.api?.checkTypingPermission) {
@@ -155,13 +159,13 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
         <Row
           icon={AppWindow}
           label="Application focus"
-          hint="React when you switch or focus an application window"
-          soon={true}
+          hint={appFocusHint}
+          className={appFocusDisabled ? 'sb-row--disabled' : ''}
         >
           <Toggle
             checked={Boolean(settings.appFocusReaction)}
             onChange={(e) => saveSettingsPatch({ appFocusReaction: e.target.checked })}
-            disabled={true}
+            disabled={appFocusDisabled}
             ariaLabel="Application focus reaction"
           />
         </Row>

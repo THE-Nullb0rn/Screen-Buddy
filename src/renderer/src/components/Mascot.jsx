@@ -3,6 +3,7 @@ import './Mascot.css'
 import SpriteAnimator, { SPEED_FACTORS } from './SpriteAnimator'
 import animsManifest from '../assets/cat-sprite/anims/anims.json'
 import { useMood, moodModifiers, MOOD_EMOJIS } from '../hooks/useMood'
+import { isFocusReactionEligible, pickFocusReactionAnimation } from '../focusReaction'
 // Replace this file to change the meow.
 import meowUrl from '../assets/sounds/meow.wav'
 
@@ -321,6 +322,7 @@ export default function Mascot({
   moodIndicator = 'hover',
   catRemarks = true,
   catSize = 100,
+  appFocusReaction = false,
 }) {
   const containerRef = useRef(null)
   
@@ -1162,6 +1164,50 @@ export default function Mascot({
   playOneShotRef.current = playOneShot
   const startIdleBehaviorRef = useRef(startIdleBehavior)
   startIdleBehaviorRef.current = startIdleBehavior
+
+  const appFocusReactionRef = useRef(Boolean(appFocusReaction))
+  appFocusReactionRef.current = Boolean(appFocusReaction)
+  const lastAppFocusReactionAtRef = useRef(0)
+  const fallingRef = useRef(false)
+  fallingRef.current = falling
+  const isHoveringHeadRef = useRef(false)
+  isHoveringHeadRef.current = isHoveringHead
+  const pausedRef = useRef(false)
+  pausedRef.current = Boolean(paused)
+
+  useEffect(() => {
+    if (!window.api?.on) return undefined
+    const unsub = window.api.on('app:focus-changed', () => {
+      const now = Date.now()
+      const eligible = isFocusReactionEligible(
+        {
+          appFocusReaction: appFocusReactionRef.current,
+          lastReactionAt: lastAppFocusReactionAtRef.current,
+          pose: poseRef.current,
+          wakingUp: wakingUpRef.current,
+          dragging: draggingRef.current,
+          dragPointerDown: dragPointerDownRef.current,
+          falling: fallingRef.current || Boolean(fallRafRef.current),
+          walking: Boolean(walkTweenRef.current) || activeCallIdRef.current != null,
+          isCareAction: isCareActionRef.current,
+          isHoveringHead: isHoveringHeadRef.current,
+          chatState: chatStateRef.current,
+          isReminder: isReminderRef.current,
+          paused: pausedRef.current,
+          oneShotPose: oneShotPoseRef.current,
+          isReactionActive: isReactionActiveRef.current,
+          pomodoroCelebrating: pomodoroCelebratingRef.current,
+          isChasing: isChasingRef.current,
+        },
+        now
+      )
+      if (!eligible) return
+      lastAppFocusReactionAtRef.current = now
+      const anim = pickFocusReactionAnimation()
+      playOneShotRef.current?.(anim)
+    })
+    return unsub
+  }, [])
 
   const isIdleForRemarks = Boolean(
     pose === 'idle' &&

@@ -31,6 +31,7 @@ const {
   screen: electronScreen,
   shell,
   clipboard,
+  desktopCapturer,
 } = require('electron')
 const path = require('path')
 const net = require('net')
@@ -82,6 +83,17 @@ const {
   notifyUpdaterSettingsOpened,
   cleanupUpdater,
 } = require('./updater')
+const { createAppFocusClassTracker } = require('./appFocusHelpers')
+const {
+  limitAttachmentText,
+  buildTextPreview,
+  computeScaledDimensions,
+  pickPreferredTextMimeType,
+  selectCaptureErrorMessage,
+  buildGeminiTurnParts,
+  buildHistoryTurnParts,
+  PREVIEW_THUMBNAIL_MAX_SIDE,
+} = require('./chatAttachmentHelpers')
 const {
   NORMAL_WIN_W,
   NORMAL_WIN_H,
@@ -442,15 +454,6 @@ const BOTTOM_OVERHANG_PX = 100
 const BUBBLE_SIZE_POLL_TIMEOUT_MS = 1000
 const BUBBLE_SIZE_POLL_INTERVAL_MS = 20
 
-// ─── Click-through state ──────────────────────────────────────────────────────
-
-// Tracks whether the overlay is currently in interactive mode (cursor is over
-// the cat / a card). Used by the periodic safety reassertion (see below) to
-// avoid stomping an active hover/drag session.
-// ROLLBACK: delete isInteractive + passthruInterval + the setInterval block in registerIpcHandlers.
-let isInteractive = false
-let passthruInterval = null
-
 // ─── Safe settings broadcast ──────────────────────────────────────────────────
 /**
  * Return a copy of the settings object with the Gemini API key removed.
@@ -528,6 +531,9 @@ app.whenReady().then(async () => {
       onFullscreen: (fullscreen, reason) => {
         console.log(`[fullscreen] state=${fullscreen} reason=${reason}`)
         setFullscreenAutoPause(fullscreen, `Windows ${reason}`)
+      },
+      onFocusChanged: () => {
+        notifyAppFocusChanged()
       },
       onCapabilitiesChanged: () => {
         const caps = getPlatformCapabilities()
@@ -808,10 +814,6 @@ app.on('will-quit', () => {
   if (devCpuInterval) {
     clearInterval(devCpuInterval)
     devCpuInterval = null
-  }
-  if (passthruInterval) {
-    clearInterval(passthruInterval)
-    passthruInterval = null
   }
   if (trayRetryTimeout) {
     clearTimeout(trayRetryTimeout)
@@ -1243,6 +1245,21 @@ function getPlatformCapabilities() {
       typing: typingDetector ? typingDetector.getCapabilityStatus() : { available: false, reason: 'Typing detector not initialized' },
       media: helperCaps.media,
       fullscreen: helperCaps.fullscreen,
+      appFocus: helperCaps.fullscreen?.available === false
+        ? { available: false, reason: helperCaps.fullscreen.reason || 'Windows focus detector unavailable' }
+        : { available: true },
+      autostart: getAutostartStatus(),
+    }
+  }
+  if (process.platform === 'linux') {
+    const hasHyprland = Boolean(process.env.HYPRLAND_INSTANCE_SIGNATURE && process.env.XDG_RUNTIME_DIR)
+    return {
+      typing: { available: true },
+      media: { available: true },
+      fullscreen: { available: true },
+      appFocus: hasHyprland
+        ? { available: true }
+        : { available: false, reason: 'Application focus reaction requires Hyprland on Linux' },
       autostart: getAutostartStatus(),
     }
   }
@@ -1250,6 +1267,7 @@ function getPlatformCapabilities() {
     typing: { available: true },
     media: { available: true },
     fullscreen: { available: true },
+    appFocus: { available: false, reason: 'Application focus reaction is not supported on this platform' },
     autostart: getAutostartStatus(),
   }
 }
@@ -1686,6 +1704,293 @@ function buildGeminiSystemInstruction(currentSettings) {
 }
 
 const GEMINI_TIMEOUT_MS = 25_000
+const CHAT_CAPTURE_TEXT_TIMEOUT_MS = 3000
+const CHAT_SLURP_TIMEOUT_MS = 30_000
+const CHAT_SCREENSHOT_TIMEOUT_MS = 10_000
+
+let pendingChatAttachment = null
+let screenCaptureInFlight = false
+const appFocusTracker = createAppFocusClassTracker()
+
+function notifyAppFocusChanged() {
+  if (isShuttingDown || isParked || effectivePauseState()) return
+  if (!settings?.appFocusReaction) return
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('app:focus-changed')
+  }
+}
+
+function processScreenPngBuffer(pngBuffer) {
+  if (!pngBuffer || pngBuffer.length === 0) return null
+  const img = nativeImage.createFromBuffer(pngBuffer)
+  if (!img || img.isEmpty()) return null
+
+  const origSize = img.getSize()
+  const scaled = computeScaledDimensions(origSize.width, origSize.height)
+  if (scaled.width <= 0 || scaled.height <= 0) return null
+
+  const finalImg = scaled.scaled
+    ? img.resize({ width: scaled.width, height: scaled.height, quality: 'good' })
+    : img
+  const finalPng = finalImg.toPNG()
+  if (!finalPng || finalPng.length === 0) return null
+
+  const thumbSize = computeScaledDimensions(scaled.width, scaled.height, PREVIEW_THUMBNAIL_MAX_SIDE)
+  const thumbImg = thumbSize.scaled
+    ? finalImg.resize({ width: thumbSize.width, height: thumbSize.height, quality: 'good' })
+    : finalImg
+
+  pendingChatAttachment = {
+    kind: 'image',
+    mimeType: 'image/png',
+    dataBase64: finalPng.toString('base64'),
+    width: scaled.width,
+    height: scaled.height,
+  }
+
+  return {
+    kind: 'image',
+    thumbnailDataUrl: thumbImg.toDataURL(),
+    width: scaled.width,
+    height: scaled.height,
+  }
+}
+
+async function captureSelectedTextAttachment() {
+  if (process.platform === 'win32') {
+    try {
+      const rawText = clipboard.readText()
+      if (!rawText || !rawText.trim()) {
+        return { ok: false, error: selectCaptureErrorMessage({ platform: 'win32', kind: 'text', empty: true }) }
+      }
+      const limited = limitAttachmentText(rawText)
+      pendingChatAttachment = {
+        kind: 'text',
+        text: limited.text,
+        truncated: limited.truncated,
+      }
+      return { ok: true, preview: buildTextPreview(limited.text, limited.truncated) }
+    } catch (_) {
+      return { ok: false, error: selectCaptureErrorMessage({ platform: 'win32', kind: 'text' }) }
+    }
+  }
+
+  if (process.platform !== 'linux') {
+    return { ok: false, error: selectCaptureErrorMessage({ platform: process.platform, kind: 'text' }) }
+  }
+
+  let mimeList = ''
+  try {
+    const res = await execFileAsync('wl-paste', ['--primary', '--list-types'], {
+      timeout: CHAT_CAPTURE_TEXT_TIMEOUT_MS,
+      maxBuffer: 256 * 1024,
+    })
+    mimeList = res.stdout || ''
+  } catch (err) {
+    return {
+      ok: false,
+      error: selectCaptureErrorMessage({
+        platform: 'linux',
+        kind: 'text',
+        code: err?.code,
+        exitCode: typeof err?.code === 'number' ? err.code : null,
+        killed: Boolean(err?.killed),
+      }),
+    }
+  }
+
+  const preferredMime = pickPreferredTextMimeType(mimeList)
+  if (!preferredMime) {
+    return { ok: false, error: selectCaptureErrorMessage({ platform: 'linux', kind: 'text', empty: true }) }
+  }
+
+  let rawText = ''
+  try {
+    const res = await execFileAsync(
+      'wl-paste',
+      ['--primary', '--no-newline', '--type', preferredMime],
+      {
+        timeout: CHAT_CAPTURE_TEXT_TIMEOUT_MS,
+        maxBuffer: 2 * 1024 * 1024,
+      }
+    )
+    rawText = res.stdout || ''
+  } catch (err) {
+    return {
+      ok: false,
+      error: selectCaptureErrorMessage({
+        platform: 'linux',
+        kind: 'text',
+        code: err?.code,
+        exitCode: typeof err?.code === 'number' ? err.code : null,
+        killed: Boolean(err?.killed),
+      }),
+    }
+  }
+
+  if (!rawText || !rawText.trim()) {
+    return { ok: false, error: selectCaptureErrorMessage({ platform: 'linux', kind: 'text', empty: true }) }
+  }
+
+  const limited = limitAttachmentText(rawText)
+  pendingChatAttachment = {
+    kind: 'text',
+    text: limited.text,
+    truncated: limited.truncated,
+  }
+  return { ok: true, preview: buildTextPreview(limited.text, limited.truncated) }
+}
+
+async function captureScreenAttachment() {
+  if (screenCaptureInFlight) {
+    return { ok: false, cancelled: true }
+  }
+  if (process.platform !== 'linux' && process.platform !== 'win32') {
+    return { ok: false, error: selectCaptureErrorMessage({ platform: process.platform, kind: 'screen' }) }
+  }
+
+  screenCaptureInFlight = true
+
+  if (process.platform === 'linux') {
+    const bubbleWasVisible = Boolean(bubbleWindow && !bubbleWindow.isDestroyed() && bubbleWindow.isVisible())
+    if (bubbleWasVisible) {
+      bubbleMapped = false
+      bubbleWindow.hide()
+      await new Promise((r) => setTimeout(r, 90))
+    }
+
+    try {
+      let region = ''
+      try {
+        const slurpRes = await execFileAsync('slurp', [], {
+          timeout: CHAT_SLURP_TIMEOUT_MS,
+          maxBuffer: 64 * 1024,
+        })
+        region = (slurpRes.stdout || '').trim()
+      } catch (err) {
+        if (err?.code === 'ENOENT') {
+          return { ok: false, error: selectCaptureErrorMessage({ platform: 'linux', kind: 'screen', code: 'ENOENT' }) }
+        }
+        if (err?.code === 1 && !err?.killed) {
+          return { ok: false, cancelled: true }
+        }
+        return { ok: false, error: selectCaptureErrorMessage({ platform: 'linux', kind: 'screen', killed: Boolean(err?.killed) }) }
+      }
+
+      if (!region) {
+        return { ok: false, cancelled: true }
+      }
+
+      let pngBuffer
+      try {
+        const grimRes = await execFileAsync('grim', ['-g', region, '-t', 'png', '-'], {
+          encoding: 'buffer',
+          timeout: CHAT_SCREENSHOT_TIMEOUT_MS,
+          maxBuffer: 50 * 1024 * 1024,
+        })
+        pngBuffer = grimRes.stdout
+      } catch (err) {
+        return {
+          ok: false,
+          error: selectCaptureErrorMessage({
+            platform: 'linux',
+            kind: 'screen',
+            code: err?.code,
+            killed: Boolean(err?.killed),
+          }),
+        }
+      }
+
+      const preview = processScreenPngBuffer(pngBuffer)
+      if (!preview) {
+        return { ok: false, error: selectCaptureErrorMessage({ platform: 'linux', kind: 'screen' }) }
+      }
+      return { ok: true, preview }
+    } finally {
+      screenCaptureInFlight = false
+      if (bubbleWasVisible && bubbleWindow && !bubbleWindow.isDestroyed()) {
+        try {
+          bubbleMapped = false
+          bubbleWindow.showInactive()
+          await waitForBubbleMapped()
+          await positionBubbleWindow()
+          if (chatInputOpen === 'input') {
+            bubbleWindow.setFocusable(true)
+            await focusChatWindow()
+          }
+        } catch (_) {
+          /* ignore restore errors */
+        }
+      }
+    }
+  }
+
+  // Windows: hide our windows, capture the display under cursor via desktopCapturer, restore
+  const mainWasVisible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible())
+  const bubbleWasVisible = Boolean(bubbleWindow && !bubbleWindow.isDestroyed() && bubbleWindow.isVisible())
+
+  if (bubbleWasVisible) bubbleWindow.hide()
+  if (mainWasVisible) mainWindow.hide()
+  if (bubbleWasVisible || mainWasVisible) {
+    await new Promise((r) => setTimeout(r, 120))
+  }
+
+  try {
+    const cursorPt = electronScreen.getCursorScreenPoint()
+    const targetDisplay = electronScreen.getDisplayNearestPoint(cursorPt) || electronScreen.getPrimaryDisplay()
+    const sf = targetDisplay?.scaleFactor || 1
+    const reqW = Math.max(1, Math.round((targetDisplay?.size?.width || 1920) * sf))
+    const reqH = Math.max(1, Math.round((targetDisplay?.size?.height || 1080) * sf))
+
+    let captureTimer = null
+    const sources = await Promise.race([
+      desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: { width: reqW, height: reqH },
+      }),
+      new Promise((_, reject) => {
+        captureTimer = setTimeout(() => reject(new Error('Screen capture timed out')), CHAT_SCREENSHOT_TIMEOUT_MS)
+      }),
+    ]).finally(() => {
+      if (captureTimer) clearTimeout(captureTimer)
+    })
+
+    const matched = (sources || []).find((s) => String(s.display_id) === String(targetDisplay?.id)) || (sources || [])[0]
+    if (!matched || !matched.thumbnail || matched.thumbnail.isEmpty()) {
+      return { ok: false, error: selectCaptureErrorMessage({ platform: 'win32', kind: 'screen' }) }
+    }
+
+    const preview = processScreenPngBuffer(matched.thumbnail.toPNG())
+    if (!preview) {
+      return { ok: false, error: selectCaptureErrorMessage({ platform: 'win32', kind: 'screen' }) }
+    }
+    return { ok: true, preview }
+  } catch (_) {
+    return { ok: false, error: selectCaptureErrorMessage({ platform: 'win32', kind: 'screen' }) }
+  } finally {
+    screenCaptureInFlight = false
+    if (mainWasVisible && mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.showInactive()
+        reRaiseAndPinWindows('capture-restore')
+      } catch (_) {
+        /* ignore */
+      }
+    }
+    if (bubbleWasVisible && bubbleWindow && !bubbleWindow.isDestroyed()) {
+      try {
+        bubbleWindow.showInactive()
+        await positionBubbleWindow()
+        if (chatInputOpen === 'input') {
+          bubbleWindow.setFocusable(true)
+          await focusChatWindow()
+        }
+      } catch (_) {
+        /* ignore */
+      }
+    }
+  }
+}
 
 /**
  * Call the Gemini generateContent REST endpoint.
@@ -1701,6 +2006,12 @@ async function callGemini(userMessage) {
     return { ok: false, code: 'NO_API_KEY', error: 'Add your Gemini API key in Settings -> Chat & AI' }
   }
 
+  const attachmentForTurn = pendingChatAttachment
+  const requestParts = buildGeminiTurnParts(userMessage, attachmentForTurn)
+  if (requestParts.length === 0) {
+    return { ok: false, error: 'Message cannot be empty.' }
+  }
+
   const model = (settings?.geminiModel && settings.geminiModel.trim())
     ? settings.geminiModel.trim()
     : 'gemini-3.5-flash-lite'
@@ -1708,7 +2019,7 @@ async function callGemini(userMessage) {
   // Construct request contents including history plus new user turn without mutating chatHistory yet
   const contents = [
     ...chatHistory,
-    { role: 'user', parts: [{ text: userMessage }] },
+    { role: 'user', parts: requestParts },
   ]
   const boundedContents = contents.length > 10 ? contents.slice(contents.length - 10) : contents
 
@@ -1791,10 +2102,13 @@ async function callGemini(userMessage) {
   }
 
   // Commit both user turn and model turn to chatHistory only on success
-  chatHistory.push({ role: 'user', parts: [{ text: userMessage }] })
+  chatHistory.push({ role: 'user', parts: buildHistoryTurnParts(userMessage, attachmentForTurn) })
   chatHistory.push({ role: 'model', parts: [{ text }] })
   if (chatHistory.length > 10) {
     chatHistory = chatHistory.slice(chatHistory.length - 10)
+  }
+  if (pendingChatAttachment === attachmentForTurn) {
+    pendingChatAttachment = null
   }
 
   return { ok: true, text }
@@ -1870,6 +2184,12 @@ function startHyprlandFullscreenMonitor() {
           if (isOwnWindow) {
             console.log(`[park] ignoring own-window activewindow event (${event}: ${data || ''})`)
             continue
+          }
+          if (event === 'activewindow') {
+            const { changed } = appFocusTracker.onHyprlandEvent(event, data)
+            if (changed) {
+              notifyAppFocusChanged()
+            }
           }
           scheduleFullscreenReconcile(`event:${event}`)
           reRaiseAndPinWindows(`event:${event}`)
@@ -4028,15 +4348,7 @@ function registerIpcHandlers() {
     }
   })
 
-  // Mouse hit-testing & activity tracking
-  ipcMain.on('mouse:enter-interactive', () => {
-    // Passive pointer enter does not count as real user activity (avoids false idle wakes)
-    void 0
-  })
-  ipcMain.on('mouse:leave-interactive', () => {
-    // Passive pointer leave does not count as real user activity
-    void 0
-  })
+  // Activity tracking
   ipcMain.on('mascot:activity', () => {
     noteUserActivity('mascot_interaction')
   })
@@ -4191,12 +4503,6 @@ function registerIpcHandlers() {
 
   ipcMain.handle('stay-put:get', () => isStayPut)
   ipcMain.on('stay-put:set', (_event, val) => setStayPut(val, 'renderer'))
-  ipcMain.on('stay-put:toggle', () => toggleStayPut('renderer'))
-
-  ipcMain.handle('is-paused', () => isStayPut)
-  ipcMain.on('pause:set', (_event, paused) => {
-    setStayPut(paused, 'renderer')
-  })
 
   // ── Eye tracking (cursor follower) ──────────────────────────────────────
   let eyeTrackingBusy = false
@@ -4468,6 +4774,9 @@ function registerIpcHandlers() {
     notificationsManager?.setChatState(state)
     chatInputOpen = state
     console.log('[main] chat state updated to:', state)
+    if (state === 'idle') {
+      pendingChatAttachment = null
+    }
     if (state === 'input') {
       try {
         if (bubbleWindow) {
@@ -4483,15 +4792,29 @@ function registerIpcHandlers() {
     }
   })
 
+  ipcMain.handle('chat:capture-text', async () => {
+    return await captureSelectedTextAttachment()
+  })
+
+  ipcMain.handle('chat:capture-screen', async () => {
+    return await captureScreenAttachment()
+  })
+
+  ipcMain.handle('chat:clear-attachment', () => {
+    pendingChatAttachment = null
+    return { ok: true }
+  })
+
   /**
    * Send a message to Gemini and return the reply.
    * The API key is read from main-process settings only — never exposed to renderer.
    */
   ipcMain.handle('chat:send', async (_event, userMessage) => {
-    if (typeof userMessage !== 'string' || !userMessage.trim()) {
+    const trimmed = typeof userMessage === 'string' ? userMessage.trim() : ''
+    if (!trimmed && !pendingChatAttachment) {
       return { ok: false, error: 'Message cannot be empty.' }
     }
-    return await callGemini(userMessage.trim())
+    return await callGemini(trimmed)
   })
 
   ipcMain.handle('chat:test-connection', async () => {

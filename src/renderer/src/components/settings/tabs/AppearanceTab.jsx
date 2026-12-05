@@ -3,6 +3,7 @@ import { Card, MasonryGrid, Row, Slider } from '../ui'
 import { Cat, Maximize2, Eye, Gauge } from 'lucide-react'
 
 export default function AppearanceTab({ settings, saveSettingsPatch }) {
+  const isLinux = window.api?.platform === 'linux'
   const currentStyle = settings.catStyle || 'black-cat'
   const currentSize = settings.catSize ?? 100
   const currentOpacity = settings.catOpacity ?? 100
@@ -43,7 +44,7 @@ export default function AppearanceTab({ settings, saveSettingsPatch }) {
           icon={Maximize2}
           label="Size"
           hint="Scale factor for the mascot overlay window"
-          soon={true}
+          soon={isLinux ? 'Windows only' : true}
         >
           <div className="sb-segmented-group">
             {sizeOptions.map((sz) => (

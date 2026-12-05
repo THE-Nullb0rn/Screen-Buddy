@@ -422,23 +422,32 @@
 /* ── Chat Input Bubble ────────────────────────────────────────────── */
 .mascot-chat-input-wrap {
   display: flex;
-  justify-content: center;
-  align-items: center;
-  pointer-events: auto;
-  z-index: 10;
-  animation: badge-fade-in 0.2s ease both;
-  max-width: 320px;
-  width: 100%;
-}
-
-.mascot-chat-input {
+  flex-direction: column;
+  align-items: stretch;
   background: var(--sb-bubble-bg);
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: var(--sb-bubble-shadow);
   border-radius: var(--sb-bubble-radius);
-  padding: 10px 14px;
+  pointer-events: auto;
+  z-index: 10;
+  animation: badge-fade-in 0.2s ease both;
   width: 280px;
   max-width: 320px;
+  box-sizing: border-box;
+  overflow: hidden;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.mascot-chat-input-wrap:focus-within {
+  border-color: rgba(246, 185, 59, 0.6);
+  box-shadow: var(--sb-bubble-shadow), 0 0 0 1px rgba(246, 185, 59, 0.4);
+}
+
+.mascot-chat-input {
+  background: transparent;
+  border: none;
+  padding: 10px 14px 6px 14px;
+  width: 100%;
   box-sizing: border-box;
   color: var(--sb-bubble-text);
   font-family: var(--font-ui, "Inter Variable", system-ui, sans-serif);
@@ -446,13 +455,12 @@
   line-height: 1.4;
   outline: none;
   resize: none;
-  min-height: 40px;
+  min-height: 36px;
   max-height: 96px;
   overflow-y: auto;
   scrollbar-width: none;
   -ms-overflow-style: none;
   display: block;
-  transition: border-color 0.15s, box-shadow 0.15s;
 }
 
 .mascot-chat-input::-webkit-scrollbar {
@@ -466,8 +474,121 @@
 }
 
 .mascot-chat-input:focus {
-  border-color: rgba(246, 185, 59, 0.6);
-  box-shadow: var(--sb-bubble-shadow), 0 0 0 1px rgba(246, 185, 59, 0.4);
+  outline: none;
+}
+
+.mascot-chat-input-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 8px 10px;
+}
+
+.mascot-chat-attach-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--sb-bubble-muted);
+  font-family: var(--font-ui, "Inter Variable", system-ui, sans-serif);
+  font-size: 0.72rem;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background-color 0.15s;
+}
+
+.mascot-chat-attach-btn:hover:not(:disabled) {
+  color: var(--sb-bubble-text);
+  border-color: rgba(246, 185, 59, 0.45);
+  background: rgba(246, 185, 59, 0.1);
+}
+
+.mascot-chat-attach-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.mascot-chat-attachment-preview {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 8px 10px 0 10px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.mascot-chat-attachment-preview__text-wrap {
+  min-width: 0;
+  flex: 1;
+}
+
+.mascot-chat-attachment-preview__text {
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: var(--sb-bubble-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 46px;
+  overflow: hidden;
+}
+
+.mascot-chat-attachment-preview__image-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.mascot-chat-attachment-preview__thumb {
+  max-width: 96px;
+  max-height: 54px;
+  border-radius: 5px;
+  object-fit: cover;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.mascot-chat-attachment-preview__meta {
+  font-size: 0.68rem;
+  color: var(--sb-bubble-muted);
+  margin-top: 2px;
+}
+
+.mascot-chat-attachment-preview__remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--sb-bubble-muted);
+  cursor: pointer;
+  padding: 0;
+  transition: color 0.15s, background-color 0.15s;
+}
+
+.mascot-chat-attachment-preview__remove:hover {
+  color: var(--sb-bubble-text);
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.mascot-chat-capture-error {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 6px 12px 0 12px;
+  font-size: 0.72rem;
+  line-height: 1.3;
+  color: #f3a6a6;
 }
 
 /* ── Chat Waiting Bubble ──────────────────────────────────────────── */

@@ -260,7 +260,6 @@ const DEFAULT_SETTINGS = {
   chatCatAnimations: true,
   chatAutoHide: true,
   chatInputTimeoutSec: 60,
-  chatWindowStyle: 'bubble',
   chatWindowTransparency: 85,
   chatBlurBackground: true,
 
@@ -739,15 +738,6 @@ function validateSettingsUpdate(patch) {
           sanitized.chatTone = value
         } else {
           debugLog('chatTone', 'must be casual, friendly, or formal')
-        }
-        break
-      }
-
-      case 'chatWindowStyle': {
-        if (['bubble', 'minimal'].includes(value)) {
-          sanitized.chatWindowStyle = value
-        } else {
-          debugLog('chatWindowStyle', 'must be bubble or minimal')
         }
         break
       }

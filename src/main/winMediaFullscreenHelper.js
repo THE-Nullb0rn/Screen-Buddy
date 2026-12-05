@@ -113,57 +113,58 @@ Write-Output (@{ type = 'cap'; mediaAvailable = $winRtOk; fullscreenAvailable = 
 
 function Test-FullscreenState {
   $fg = [SbWinNative]::GetForegroundWindow()
-  if ($fg -eq [IntPtr]::Zero) { return @{ fs = $false; reason = 'no-fg' } }
-  if (-not [SbWinNative]::IsWindowVisible($fg)) { return @{ fs = $false; reason = 'hidden' } }
-  if ([SbWinNative]::IsIconic($fg)) { return @{ fs = $false; reason = 'minimized' } }
+  if ($fg -eq [IntPtr]::Zero) { return @{ fs = $false; reason = 'no-fg'; fgPid = 0 } }
+  if (-not [SbWinNative]::IsWindowVisible($fg)) { return @{ fs = $false; reason = 'hidden'; fgPid = 0 } }
+  if ([SbWinNative]::IsIconic($fg)) { return @{ fs = $false; reason = 'minimized'; fgPid = 0 } }
 
   $clsSb = New-Object System.Text.StringBuilder 256
   [SbWinNative]::GetClassName($fg, $clsSb, 256) | Out-Null
   $cls = $clsSb.ToString()
   if ($cls -eq 'Progman' -or $cls -eq 'WorkerW' -or $cls -eq 'Shell_TrayWnd' -or $cls -eq 'Shell_SecondaryTrayWnd') {
-    return @{ fs = $false; reason = "shell:$cls" }
+    return @{ fs = $false; reason = "shell:$cls"; fgPid = 0 }
   }
 
   [uint32]$fgPid = 0
   [SbWinNative]::GetWindowThreadProcessId($fg, [ref]$fgPid) | Out-Null
   if ($ownPid -gt 0 -and $fgPid -eq $ownPid) {
-    return @{ fs = $false; reason = 'own-pid' }
+    return @{ fs = $false; reason = 'own-pid'; fgPid = 0 }
   }
 
   $titleSb = New-Object System.Text.StringBuilder 256
   [SbWinNative]::GetWindowText($fg, $titleSb, 256) | Out-Null
   $winTitle = $titleSb.ToString()
   if ($winTitle -eq 'screen-buddy-overlay' -or $winTitle -eq 'screen-buddy-bubbles' -or $winTitle -eq 'screen-buddy-settings') {
-    return @{ fs = $false; reason = 'own-title' }
+    return @{ fs = $false; reason = 'own-title'; fgPid = 0 }
   }
 
+  $validPid = [int]$fgPid
   $quns = 0
   $hr = [SbWinNative]::SHQueryUserNotificationState([ref]$quns)
   # 3 = QUNS_RUNNING_D3D_FULL_SCREEN, 4 = QUNS_PRESENTATION_MODE
   if ($hr -eq 0 -and ($quns -eq 3 -or $quns -eq 4)) {
-    return @{ fs = $true; reason = "quns:$quns" }
+    return @{ fs = $true; reason = "quns:$quns"; fgPid = $validPid }
   }
 
   $r = New-Object SbWinNative+RECT
   if (-not [SbWinNative]::GetWindowRect($fg, [ref]$r)) {
-    return @{ fs = $false; reason = 'no-rect' }
+    return @{ fs = $false; reason = 'no-rect'; fgPid = $validPid }
   }
   if (($r.Right - $r.Left) -le 0 -or ($r.Bottom - $r.Top) -le 0) {
-    return @{ fs = $false; reason = 'empty-rect' }
+    return @{ fs = $false; reason = 'empty-rect'; fgPid = $validPid }
   }
 
   $mon = [SbWinNative]::MonitorFromWindow($fg, 2)
-  if ($mon -eq [IntPtr]::Zero) { return @{ fs = $false; reason = 'no-monitor' } }
+  if ($mon -eq [IntPtr]::Zero) { return @{ fs = $false; reason = 'no-monitor'; fgPid = $validPid } }
   $mi = New-Object SbWinNative+MONITORINFO
   $mi.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($mi)
   if (-not [SbWinNative]::GetMonitorInfo($mon, [ref]$mi)) {
-    return @{ fs = $false; reason = 'no-monitor-info' }
+    return @{ fs = $false; reason = 'no-monitor-info'; fgPid = $validPid }
   }
 
   # 2 = QUNS_BUSY when an interactive window (not desktop/shell) occupies the screen
   $coversMonitor = ($r.Left -le $mi.rcMonitor.Left -and $r.Top -le $mi.rcMonitor.Top -and $r.Right -ge $mi.rcMonitor.Right -and $r.Bottom -ge $mi.rcMonitor.Bottom)
   if (-not $coversMonitor) {
-    return @{ fs = $false; reason = 'partial-rect' }
+    return @{ fs = $false; reason = 'partial-rect'; fgPid = $validPid }
   }
 
   # Exclude normal maximized windows that have a caption title bar (even when taskbar auto-hides so rcWork == rcMonitor)
@@ -171,13 +172,13 @@ function Test-FullscreenState {
   $hasCaption = (($style -band 0x00C00000) -eq 0x00C00000) # WS_CAPTION
   $isZoomed = [SbWinNative]::IsZoomed($fg)
   if ($isZoomed -and $hasCaption -and ($hr -ne 0 -or $quns -ne 2)) {
-    return @{ fs = $false; reason = 'maximized-captioned' }
+    return @{ fs = $false; reason = 'maximized-captioned'; fgPid = $validPid }
   }
 
   if ($hr -eq 0 -and $quns -eq 2) {
-    return @{ fs = $true; reason = 'quns:2+rect' }
+    return @{ fs = $true; reason = 'quns:2+rect'; fgPid = $validPid }
   }
-  return @{ fs = $true; reason = 'monitor-rect' }
+  return @{ fs = $true; reason = 'monitor-rect'; fgPid = $validPid }
 }
 
 function Get-MediaSnapshot {
@@ -228,6 +229,7 @@ function Get-MediaSnapshot {
 }
 
 $lastFs = $null
+$lastFgPid = 0
 $lastMediaKey = ''
 $lastMediaAt = [DateTime]::MinValue
 
@@ -236,6 +238,14 @@ while ($true) {
   if ($lastFs -eq $null -or $fsRes.fs -ne $lastFs) {
     $lastFs = $fsRes.fs
     Write-Output (@{ type = 'fullscreen'; fullscreen = $fsRes.fs; reason = $fsRes.reason } | ConvertTo-Json -Compress)
+  }
+  if ($fsRes.fgPid -gt 0) {
+    if ($lastFgPid -eq 0) {
+      $lastFgPid = $fsRes.fgPid
+    } elseif ($fsRes.fgPid -ne $lastFgPid) {
+      $lastFgPid = $fsRes.fgPid
+      Write-Output (@{ type = 'focus'; pid = $fsRes.fgPid } | ConvertTo-Json -Compress)
+    }
   }
 
   $now = [DateTime]::UtcNow
@@ -272,6 +282,7 @@ let currentPollMs = DEFAULT_FS_POLL_MS
 
 let mediaCallback = null
 let fullscreenCallback = null
+let focusCallback = null
 let capCallback = null
 
 let lastMediaState = { playing: false, status: 'Stopped', artist: '', title: '', app: '' }
@@ -349,6 +360,13 @@ function handleHelperLine(line) {
       if (typeof fullscreenCallback === 'function') {
         fullscreenCallback(fs, msg.reason || 'poll')
       }
+    }
+    return
+  }
+
+  if (msg.type === 'focus') {
+    if (typeof focusCallback === 'function') {
+      focusCallback(msg.pid)
     }
   }
 }
@@ -447,10 +465,11 @@ function scheduleRestart(reason) {
   }, delayMs)
 }
 
-function start({ onMedia, onFullscreen, onCapabilitiesChanged, limitBackgroundCpu = false } = {}) {
+function start({ onMedia, onFullscreen, onFocusChanged, onCapabilitiesChanged, limitBackgroundCpu = false } = {}) {
   if (process.platform !== 'win32') return
   if (onMedia !== undefined) mediaCallback = onMedia
   if (onFullscreen !== undefined) fullscreenCallback = onFullscreen
+  if (onFocusChanged !== undefined) focusCallback = onFocusChanged
   if (onCapabilitiesChanged !== undefined) capCallback = onCapabilitiesChanged
 
   stopped = false
@@ -499,6 +518,7 @@ function stop() {
   }
   mediaCallback = null
   fullscreenCallback = null
+  focusCallback = null
   capCallback = null
 }
 
