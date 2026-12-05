@@ -130,7 +130,6 @@ contextBridge.exposeInMainWorld('api', {
     send: (message) => safeInvoke('chat:send', message),
     setState: (state) => safeSend('chat:state', state),
     captureText: () => safeInvoke('chat:capture-text'),
-    captureScreen: () => safeInvoke('chat:capture-screen'),
     clearAttachment: () => safeInvoke('chat:clear-attachment'),
   },
 

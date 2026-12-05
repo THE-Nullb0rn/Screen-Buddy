@@ -14,7 +14,6 @@ import {
   Eye,
   EyeOff,
   Loader2,
-  ExternalLink,
 } from 'lucide-react'
 
 const MODEL_OPTIONS = [
@@ -106,12 +105,6 @@ export default function ChatTab({ settings, saveSettingsPatch }) {
       setTestResult({ ok: false, error: err.message || 'Connection test failed' })
     } finally {
       setIsTesting(false)
-    }
-  }
-
-  const handleOpenAiStudio = () => {
-    if (window.api?.openExternal) {
-      window.api.openExternal('https://aistudio.google.com/app/apikey')
     }
   }
 
@@ -294,11 +287,6 @@ export default function ChatTab({ settings, saveSettingsPatch }) {
             ) : (
               'Test connection'
             )}
-          </Button>
-
-          <Button variant="secondary" onClick={handleOpenAiStudio}>
-            <ExternalLink size={14} />
-            <span>Open API key page</span>
           </Button>
         </div>
 

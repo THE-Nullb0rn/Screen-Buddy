@@ -16,10 +16,8 @@ const {
 } = require('../src/main/appFocusHelpers')
 const {
   MAX_ATTACHMENT_CHARS,
-  MAX_ATTACHMENT_IMAGE_SIDE,
   limitAttachmentText,
   buildTextPreview,
-  computeScaledDimensions,
   pickPreferredTextMimeType,
   selectCaptureErrorMessage,
   buildGeminiTurnParts,
@@ -128,7 +126,7 @@ test('app-class change detection: ignores title-only changes, empty classes, act
   assert.deepEqual(tracker.onHyprlandEvent('activewindow', 'kitty,zsh'), { changed: true })
 })
 
-test('attachments: text size limit (8000 chars), image downscale math, and MIME selection', () => {
+test('attachments: text size limit (8000 chars) and MIME selection', () => {
   const shortRes = limitAttachmentText('hello world')
   assert.equal(shortRes.text, 'hello world')
   assert.equal(shortRes.truncated, false)
@@ -148,83 +146,62 @@ test('attachments: text size limit (8000 chars), image downscale math, and MIME 
   assert.equal(preview.charCount, MAX_ATTACHMENT_CHARS)
   assert.ok(preview.previewText.length <= 220)
 
-  assert.deepEqual(computeScaledDimensions(1200, 800), { width: 1200, height: 800, scaled: false })
-  assert.deepEqual(computeScaledDimensions(3200, 1600), {
-    width: MAX_ATTACHMENT_IMAGE_SIDE,
-    height: 800,
-    scaled: true,
-  })
-  assert.deepEqual(computeScaledDimensions(1080, 3200), {
-    width: 540,
-    height: MAX_ATTACHMENT_IMAGE_SIDE,
-    scaled: true,
-  })
-
   assert.equal(pickPreferredTextMimeType('image/png\ntext/html\ntext/plain;charset=utf-8'), 'text/plain;charset=utf-8')
   assert.equal(pickPreferredTextMimeType('image/png\napplication/octet-stream'), null)
 })
 
-test('attachments: Gemini request parts and chatHistory sanitization with and without attachment', () => {
+test('attachments: Gemini request parts and chatHistory retain attached text across follow-ups', () => {
   // Without attachment
   assert.deepEqual(buildGeminiTurnParts('hello cat', null), [{ text: 'hello cat' }])
   assert.deepEqual(buildHistoryTurnParts('hello cat', null), [{ text: 'hello cat' }])
+  assert.deepEqual(buildHistoryTurnParts('   ', null), [])
 
-  // With text attachment
+  // With text attachment + prompt
   const textAtt = { kind: 'text', text: 'const x = 1', truncated: false }
   assert.deepEqual(buildGeminiTurnParts('explain', textAtt), [
     { text: 'explain' },
     { text: 'const x = 1' },
   ])
   assert.deepEqual(buildHistoryTurnParts('explain', textAtt), [
-    { text: 'explain\n\n[Attached text (11 chars)]' },
+    { text: 'explain' },
+    { text: 'const x = 1' },
   ])
 
-  // With image attachment: inlineData in request, NOT in chatHistory
-  const imgAtt = { kind: 'image', mimeType: 'image/png', dataBase64: 'AAAA' }
-  assert.deepEqual(buildGeminiTurnParts('what is this?', imgAtt), [
-    { text: 'what is this?' },
-    { inlineData: { mimeType: 'image/png', data: 'AAAA' } },
-  ])
-  assert.deepEqual(buildGeminiTurnParts('', imgAtt), [
-    { text: 'Please look at this attached image.' },
-    { inlineData: { mimeType: 'image/png', data: 'AAAA' } },
-  ])
-  const imgHistory = buildHistoryTurnParts('what is this?', imgAtt)
-  assert.deepEqual(imgHistory, [{ text: 'what is this? [Attached screenshot]' }])
-  assert.equal('inlineData' in imgHistory[0], false)
+  // With text attachment and no typed prompt (attachment-only first message or follow-up)
+  assert.deepEqual(buildGeminiTurnParts('', textAtt), [{ text: 'const x = 1' }])
+  assert.deepEqual(buildHistoryTurnParts('', textAtt), [{ text: 'const x = 1' }])
+
+  // Oversized attachment (>8000 chars) is clamped to MAX_ATTACHMENT_CHARS in history too
+  const oversized = { kind: 'text', text: 'z'.repeat(MAX_ATTACHMENT_CHARS + 250), truncated: true }
+  const clampedHistory = buildHistoryTurnParts('summarize', oversized)
+  assert.equal(clampedHistory.length, 2)
+  assert.equal(clampedHistory[0].text, 'summarize')
+  assert.equal(clampedHistory[1].text.length, MAX_ATTACHMENT_CHARS)
 })
 
 test('attachments: error message selection across Linux and Windows', () => {
   assert.equal(
-    selectCaptureErrorMessage({ platform: 'linux', kind: 'text', code: 'ENOENT' }),
+    selectCaptureErrorMessage({ platform: 'linux', code: 'ENOENT' }),
     'Install wl-clipboard to use this'
   )
   assert.equal(
-    selectCaptureErrorMessage({ platform: 'linux', kind: 'screen', code: 'ENOENT' }),
-    'Install grim and slurp to use this'
-  )
-  assert.equal(
-    selectCaptureErrorMessage({ platform: 'linux', kind: 'text', empty: true }),
+    selectCaptureErrorMessage({ platform: 'linux', empty: true }),
     "Couldn't get selected text from this app"
   )
   assert.equal(
-    selectCaptureErrorMessage({ platform: 'linux', kind: 'text', exitCode: 1, killed: false }),
+    selectCaptureErrorMessage({ platform: 'linux', exitCode: 1, killed: false }),
     "Couldn't get selected text from this app"
   )
   assert.equal(
-    selectCaptureErrorMessage({ platform: 'win32', kind: 'text', empty: true }),
+    selectCaptureErrorMessage({ platform: 'win32', empty: true }),
     'Copy some text first'
   )
   assert.equal(
-    selectCaptureErrorMessage({ platform: 'linux', kind: 'screen', cancelled: true }),
-    null
-  )
-  assert.equal(
-    selectCaptureErrorMessage({ platform: 'linux', kind: 'screen', killed: true }),
+    selectCaptureErrorMessage({ platform: 'linux', killed: true }),
     "This isn't possible here"
   )
   assert.equal(
-    selectCaptureErrorMessage({ platform: 'win32', kind: 'screen' }),
+    selectCaptureErrorMessage({ platform: 'win32', killed: true }),
     "This isn't possible here"
   )
 })

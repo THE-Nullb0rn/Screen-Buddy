@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react'
-import { Droplet, Eye, Footprints, Timer, Briefcase, Utensils, Music, AlertCircle, Bell, Clock, Sparkles, Copy, Check, Camera, FileText, X } from 'lucide-react'
+import { Droplet, Eye, Footprints, Timer, Briefcase, Utensils, Music, AlertCircle, Bell, Clock, Sparkles, Copy, Check, FileText, X } from 'lucide-react'
 import NotificationBubble from './components/NotificationBubble'
 import './styles/theme.css'
 
@@ -121,7 +121,11 @@ export default function BubbleApp() {
   const attachmentPreviewRef = useRef(null)
   attachmentPreviewRef.current = attachmentPreview
   const [isCapturingAttachment, setIsCapturingAttachment] = useState(false)
+  const isCapturingAttachmentRef = useRef(false)
+  isCapturingAttachmentRef.current = isCapturingAttachment
   const [captureError, setCaptureError] = useState(null)
+  const chatStateRef = useRef(null)
+  chatStateRef.current = cardState?.chatState || null
   const [copyStatus, setCopyStatus] = useState(null)
   const copyStatusTimerRef = useRef(null)
   const chatInputRef = useRef(null)
@@ -180,9 +184,15 @@ export default function BubbleApp() {
     window.api.bubble.action('chat:dismiss')
   }, [])
 
+  const focusActiveChatInput = useCallback(() => {
+    const activeInput = chatStateRef.current === 'reply' ? followUpInputRef.current : chatInputRef.current
+    activeInput?.focus()
+  }, [])
+
   const handleCaptureText = useCallback(async () => {
-    if (isCapturingAttachment || !window.api?.chat?.captureText) return
+    if (isCapturingAttachmentRef.current || !window.api?.chat?.captureText) return
     setIsCapturingAttachment(true)
+    isCapturingAttachmentRef.current = true
     setCaptureError(null)
     window.api.bubble.action('chat:attachment-state', {
       capturing: true,
@@ -210,47 +220,11 @@ export default function BubbleApp() {
         hasAttachment: Boolean(attachmentPreviewRef.current),
       })
     } finally {
+      isCapturingAttachmentRef.current = false
       setIsCapturingAttachment(false)
-      chatInputRef.current?.focus()
+      focusActiveChatInput()
     }
-  }, [isCapturingAttachment])
-
-  const handleCaptureScreen = useCallback(async () => {
-    if (isCapturingAttachment || !window.api?.chat?.captureScreen) return
-    setIsCapturingAttachment(true)
-    setCaptureError(null)
-    window.api.bubble.action('chat:attachment-state', {
-      capturing: true,
-      hasAttachment: Boolean(attachmentPreviewRef.current),
-    })
-    try {
-      const res = await window.api.chat.captureScreen()
-      if (res?.ok && res.preview) {
-        setAttachmentPreview(res.preview)
-        window.api.bubble.action('chat:attachment-state', {
-          capturing: false,
-          hasAttachment: true,
-        })
-      } else {
-        if (!res?.cancelled && res?.error) {
-          setCaptureError(res.error)
-        }
-        window.api.bubble.action('chat:attachment-state', {
-          capturing: false,
-          hasAttachment: Boolean(attachmentPreviewRef.current),
-        })
-      }
-    } catch (_) {
-      setCaptureError("This isn't possible here")
-      window.api.bubble.action('chat:attachment-state', {
-        capturing: false,
-        hasAttachment: Boolean(attachmentPreviewRef.current),
-      })
-    } finally {
-      setIsCapturingAttachment(false)
-      chatInputRef.current?.focus()
-    }
-  }, [isCapturingAttachment])
+  }, [focusActiveChatInput])
 
   const handleRemoveAttachment = useCallback(() => {
     setAttachmentPreview(null)
@@ -260,8 +234,8 @@ export default function BubbleApp() {
       capturing: false,
       hasAttachment: false,
     })
-    chatInputRef.current?.focus()
-  }, [])
+    focusActiveChatInput()
+  }, [focusActiveChatInput])
 
   const handleChatActivity = useCallback((hasText, force = false) => {
     const now = Date.now()
@@ -322,7 +296,12 @@ export default function BubbleApp() {
   }, [])
 
   const handleReplyMouseLeave = useCallback(() => {
-    if (isFollowUpFocused || Boolean(followUpText.trim())) {
+    if (
+      isFollowUpFocused ||
+      Boolean(followUpText.trim()) ||
+      isCapturingAttachmentRef.current ||
+      Boolean(attachmentPreviewRef.current)
+    ) {
       return
     }
     window.api.bubble.action('chat:reply-resume')
@@ -486,6 +465,63 @@ export default function BubbleApp() {
     backdropFilter: chatBlur ? 'blur(12px)' : 'none',
     WebkitBackdropFilter: chatBlur ? 'blur(12px)' : 'none',
   }
+
+  const renderAttachmentFeedback = () => (
+    <>
+      {attachmentPreview && (
+        <div className="mascot-chat-attachment-preview">
+          <div className="mascot-chat-attachment-preview__text-wrap">
+            <div className="mascot-chat-attachment-preview__text">
+              {attachmentPreview.previewText}
+            </div>
+            {attachmentPreview.truncated && (
+              <div className="mascot-chat-attachment-preview__meta">
+                Cut to 8,000 characters
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            className="mascot-chat-attachment-preview__remove"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              e.stopPropagation()
+              handleRemoveAttachment()
+            }}
+            aria-label="Remove attachment"
+            title="Remove attachment"
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
+
+      {captureError && (
+        <div className="mascot-chat-capture-error">
+          <AlertCircle size={12} aria-hidden="true" />
+          <span>{captureError}</span>
+        </div>
+      )}
+    </>
+  )
+
+  const renderAttachmentButton = () => (
+    <div className="mascot-chat-input-actions">
+      <button
+        type="button"
+        className="mascot-chat-attach-btn"
+        disabled={isCapturingAttachment}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={(e) => {
+          e.stopPropagation()
+          handleCaptureText()
+        }}
+      >
+        <FileText size={12} aria-hidden="true" />
+        <span>{window.api?.platform === 'win32' ? 'Clipboard' : 'Selection'}</span>
+      </button>
+    </div>
+  )
 
   return (
     <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', alignItems: 'center' }}>
@@ -708,52 +744,7 @@ export default function BubbleApp() {
           onPointerDown={(e) => e.stopPropagation()}
           onMouseMove={() => handleChatActivity(Boolean(inputText.trim()), false)}
         >
-          {attachmentPreview && (
-            <div className="mascot-chat-attachment-preview">
-              {attachmentPreview.kind === 'image' ? (
-                <div className="mascot-chat-attachment-preview__image-wrap">
-                  <img
-                    src={attachmentPreview.thumbnailDataUrl}
-                    alt="Screen capture preview"
-                    className="mascot-chat-attachment-preview__thumb"
-                  />
-                  <span className="mascot-chat-attachment-preview__meta">
-                    {attachmentPreview.width}×{attachmentPreview.height}
-                  </span>
-                </div>
-              ) : (
-                <div className="mascot-chat-attachment-preview__text-wrap">
-                  <div className="mascot-chat-attachment-preview__text">
-                    {attachmentPreview.previewText}
-                  </div>
-                  {attachmentPreview.truncated && (
-                    <div className="mascot-chat-attachment-preview__meta">
-                      Cut to 8,000 characters
-                    </div>
-                  )}
-                </div>
-              )}
-              <button
-                type="button"
-                className="mascot-chat-attachment-preview__remove"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  handleRemoveAttachment()
-                }}
-                aria-label="Remove attachment"
-                title="Remove attachment"
-              >
-                <X size={12} />
-              </button>
-            </div>
-          )}
-
-          {captureError && (
-            <div className="mascot-chat-capture-error">
-              <AlertCircle size={12} aria-hidden="true" />
-              <span>{captureError}</span>
-            </div>
-          )}
+          {renderAttachmentFeedback()}
 
           <textarea
             ref={chatInputRef}
@@ -783,32 +774,7 @@ export default function BubbleApp() {
             onFocus={() => handleChatActivity(Boolean(inputText.trim()), true)}
           />
 
-          <div className="mascot-chat-input-actions">
-            <button
-              type="button"
-              className="mascot-chat-attach-btn"
-              disabled={isCapturingAttachment}
-              onClick={(e) => {
-                e.stopPropagation()
-                handleCaptureText()
-              }}
-            >
-              <FileText size={12} aria-hidden="true" />
-              <span>{window.api?.platform === 'win32' ? 'Clipboard' : 'Selection'}</span>
-            </button>
-            <button
-              type="button"
-              className="mascot-chat-attach-btn"
-              disabled={isCapturingAttachment}
-              onClick={(e) => {
-                e.stopPropagation()
-                handleCaptureScreen()
-              }}
-            >
-              <Camera size={12} aria-hidden="true" />
-              <span>Screen</span>
-            </button>
-          </div>
+          {renderAttachmentButton()}
         </div>
       )}
 
@@ -923,6 +889,7 @@ export default function BubbleApp() {
                   }}
                   onPointerDown={(e) => e.stopPropagation()}
                 >
+                  {renderAttachmentFeedback()}
                   <textarea
                     ref={followUpInputRef}
                     className="mascot-chat-followup-input"
@@ -938,9 +905,10 @@ export default function BubbleApp() {
                       if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault()
                         const trimmed = followUpText.trim()
-                        if (trimmed) {
+                        if (trimmed || attachmentPreview) {
                           handleChatSend(trimmed)
                           setFollowUpText('')
+                          setCaptureError(null)
                         }
                       } else if (e.key === 'Escape') {
                         e.preventDefault()
@@ -954,11 +922,16 @@ export default function BubbleApp() {
                     }}
                     onBlur={() => {
                       setIsFollowUpFocused(false)
-                      if (!followUpText.trim()) {
+                      if (
+                        !followUpText.trim() &&
+                        !isCapturingAttachmentRef.current &&
+                        !attachmentPreviewRef.current
+                      ) {
                         window.api.bubble.action('chat:reply-resume')
                       }
                     }}
                   />
+                  {renderAttachmentButton()}
                 </div>
               )}
             </div>

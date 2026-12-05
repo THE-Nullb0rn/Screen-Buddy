@@ -31,7 +31,6 @@ const {
   screen: electronScreen,
   shell,
   clipboard,
-  desktopCapturer,
 } = require('electron')
 const path = require('path')
 const net = require('net')
@@ -87,12 +86,10 @@ const { createAppFocusClassTracker } = require('./appFocusHelpers')
 const {
   limitAttachmentText,
   buildTextPreview,
-  computeScaledDimensions,
   pickPreferredTextMimeType,
   selectCaptureErrorMessage,
   buildGeminiTurnParts,
   buildHistoryTurnParts,
-  PREVIEW_THUMBNAIL_MAX_SIDE,
 } = require('./chatAttachmentHelpers')
 const {
   NORMAL_WIN_W,
@@ -1705,11 +1702,8 @@ function buildGeminiSystemInstruction(currentSettings) {
 
 const GEMINI_TIMEOUT_MS = 25_000
 const CHAT_CAPTURE_TEXT_TIMEOUT_MS = 3000
-const CHAT_SLURP_TIMEOUT_MS = 30_000
-const CHAT_SCREENSHOT_TIMEOUT_MS = 10_000
 
 let pendingChatAttachment = null
-let screenCaptureInFlight = false
 const appFocusTracker = createAppFocusClassTracker()
 
 function notifyAppFocusChanged() {
@@ -1720,48 +1714,12 @@ function notifyAppFocusChanged() {
   }
 }
 
-function processScreenPngBuffer(pngBuffer) {
-  if (!pngBuffer || pngBuffer.length === 0) return null
-  const img = nativeImage.createFromBuffer(pngBuffer)
-  if (!img || img.isEmpty()) return null
-
-  const origSize = img.getSize()
-  const scaled = computeScaledDimensions(origSize.width, origSize.height)
-  if (scaled.width <= 0 || scaled.height <= 0) return null
-
-  const finalImg = scaled.scaled
-    ? img.resize({ width: scaled.width, height: scaled.height, quality: 'good' })
-    : img
-  const finalPng = finalImg.toPNG()
-  if (!finalPng || finalPng.length === 0) return null
-
-  const thumbSize = computeScaledDimensions(scaled.width, scaled.height, PREVIEW_THUMBNAIL_MAX_SIDE)
-  const thumbImg = thumbSize.scaled
-    ? finalImg.resize({ width: thumbSize.width, height: thumbSize.height, quality: 'good' })
-    : finalImg
-
-  pendingChatAttachment = {
-    kind: 'image',
-    mimeType: 'image/png',
-    dataBase64: finalPng.toString('base64'),
-    width: scaled.width,
-    height: scaled.height,
-  }
-
-  return {
-    kind: 'image',
-    thumbnailDataUrl: thumbImg.toDataURL(),
-    width: scaled.width,
-    height: scaled.height,
-  }
-}
-
 async function captureSelectedTextAttachment() {
   if (process.platform === 'win32') {
     try {
       const rawText = clipboard.readText()
       if (!rawText || !rawText.trim()) {
-        return { ok: false, error: selectCaptureErrorMessage({ platform: 'win32', kind: 'text', empty: true }) }
+        return { ok: false, error: selectCaptureErrorMessage({ platform: 'win32', empty: true }) }
       }
       const limited = limitAttachmentText(rawText)
       pendingChatAttachment = {
@@ -1771,12 +1729,12 @@ async function captureSelectedTextAttachment() {
       }
       return { ok: true, preview: buildTextPreview(limited.text, limited.truncated) }
     } catch (_) {
-      return { ok: false, error: selectCaptureErrorMessage({ platform: 'win32', kind: 'text' }) }
+      return { ok: false, error: selectCaptureErrorMessage({ platform: 'win32' }) }
     }
   }
 
   if (process.platform !== 'linux') {
-    return { ok: false, error: selectCaptureErrorMessage({ platform: process.platform, kind: 'text' }) }
+    return { ok: false, error: selectCaptureErrorMessage({ platform: process.platform }) }
   }
 
   let mimeList = ''
@@ -1791,7 +1749,6 @@ async function captureSelectedTextAttachment() {
       ok: false,
       error: selectCaptureErrorMessage({
         platform: 'linux',
-        kind: 'text',
         code: err?.code,
         exitCode: typeof err?.code === 'number' ? err.code : null,
         killed: Boolean(err?.killed),
@@ -1801,7 +1758,7 @@ async function captureSelectedTextAttachment() {
 
   const preferredMime = pickPreferredTextMimeType(mimeList)
   if (!preferredMime) {
-    return { ok: false, error: selectCaptureErrorMessage({ platform: 'linux', kind: 'text', empty: true }) }
+    return { ok: false, error: selectCaptureErrorMessage({ platform: 'linux', empty: true }) }
   }
 
   let rawText = ''
@@ -1820,7 +1777,6 @@ async function captureSelectedTextAttachment() {
       ok: false,
       error: selectCaptureErrorMessage({
         platform: 'linux',
-        kind: 'text',
         code: err?.code,
         exitCode: typeof err?.code === 'number' ? err.code : null,
         killed: Boolean(err?.killed),
@@ -1829,7 +1785,7 @@ async function captureSelectedTextAttachment() {
   }
 
   if (!rawText || !rawText.trim()) {
-    return { ok: false, error: selectCaptureErrorMessage({ platform: 'linux', kind: 'text', empty: true }) }
+    return { ok: false, error: selectCaptureErrorMessage({ platform: 'linux', empty: true }) }
   }
 
   const limited = limitAttachmentText(rawText)
@@ -1839,157 +1795,6 @@ async function captureSelectedTextAttachment() {
     truncated: limited.truncated,
   }
   return { ok: true, preview: buildTextPreview(limited.text, limited.truncated) }
-}
-
-async function captureScreenAttachment() {
-  if (screenCaptureInFlight) {
-    return { ok: false, cancelled: true }
-  }
-  if (process.platform !== 'linux' && process.platform !== 'win32') {
-    return { ok: false, error: selectCaptureErrorMessage({ platform: process.platform, kind: 'screen' }) }
-  }
-
-  screenCaptureInFlight = true
-
-  if (process.platform === 'linux') {
-    const bubbleWasVisible = Boolean(bubbleWindow && !bubbleWindow.isDestroyed() && bubbleWindow.isVisible())
-    if (bubbleWasVisible) {
-      bubbleMapped = false
-      bubbleWindow.hide()
-      await new Promise((r) => setTimeout(r, 90))
-    }
-
-    try {
-      let region = ''
-      try {
-        const slurpRes = await execFileAsync('slurp', [], {
-          timeout: CHAT_SLURP_TIMEOUT_MS,
-          maxBuffer: 64 * 1024,
-        })
-        region = (slurpRes.stdout || '').trim()
-      } catch (err) {
-        if (err?.code === 'ENOENT') {
-          return { ok: false, error: selectCaptureErrorMessage({ platform: 'linux', kind: 'screen', code: 'ENOENT' }) }
-        }
-        if (err?.code === 1 && !err?.killed) {
-          return { ok: false, cancelled: true }
-        }
-        return { ok: false, error: selectCaptureErrorMessage({ platform: 'linux', kind: 'screen', killed: Boolean(err?.killed) }) }
-      }
-
-      if (!region) {
-        return { ok: false, cancelled: true }
-      }
-
-      let pngBuffer
-      try {
-        const grimRes = await execFileAsync('grim', ['-g', region, '-t', 'png', '-'], {
-          encoding: 'buffer',
-          timeout: CHAT_SCREENSHOT_TIMEOUT_MS,
-          maxBuffer: 50 * 1024 * 1024,
-        })
-        pngBuffer = grimRes.stdout
-      } catch (err) {
-        return {
-          ok: false,
-          error: selectCaptureErrorMessage({
-            platform: 'linux',
-            kind: 'screen',
-            code: err?.code,
-            killed: Boolean(err?.killed),
-          }),
-        }
-      }
-
-      const preview = processScreenPngBuffer(pngBuffer)
-      if (!preview) {
-        return { ok: false, error: selectCaptureErrorMessage({ platform: 'linux', kind: 'screen' }) }
-      }
-      return { ok: true, preview }
-    } finally {
-      screenCaptureInFlight = false
-      if (bubbleWasVisible && bubbleWindow && !bubbleWindow.isDestroyed()) {
-        try {
-          bubbleMapped = false
-          bubbleWindow.showInactive()
-          await waitForBubbleMapped()
-          await positionBubbleWindow()
-          if (chatInputOpen === 'input') {
-            bubbleWindow.setFocusable(true)
-            await focusChatWindow()
-          }
-        } catch (_) {
-          /* ignore restore errors */
-        }
-      }
-    }
-  }
-
-  // Windows: hide our windows, capture the display under cursor via desktopCapturer, restore
-  const mainWasVisible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible())
-  const bubbleWasVisible = Boolean(bubbleWindow && !bubbleWindow.isDestroyed() && bubbleWindow.isVisible())
-
-  if (bubbleWasVisible) bubbleWindow.hide()
-  if (mainWasVisible) mainWindow.hide()
-  if (bubbleWasVisible || mainWasVisible) {
-    await new Promise((r) => setTimeout(r, 120))
-  }
-
-  try {
-    const cursorPt = electronScreen.getCursorScreenPoint()
-    const targetDisplay = electronScreen.getDisplayNearestPoint(cursorPt) || electronScreen.getPrimaryDisplay()
-    const sf = targetDisplay?.scaleFactor || 1
-    const reqW = Math.max(1, Math.round((targetDisplay?.size?.width || 1920) * sf))
-    const reqH = Math.max(1, Math.round((targetDisplay?.size?.height || 1080) * sf))
-
-    let captureTimer = null
-    const sources = await Promise.race([
-      desktopCapturer.getSources({
-        types: ['screen'],
-        thumbnailSize: { width: reqW, height: reqH },
-      }),
-      new Promise((_, reject) => {
-        captureTimer = setTimeout(() => reject(new Error('Screen capture timed out')), CHAT_SCREENSHOT_TIMEOUT_MS)
-      }),
-    ]).finally(() => {
-      if (captureTimer) clearTimeout(captureTimer)
-    })
-
-    const matched = (sources || []).find((s) => String(s.display_id) === String(targetDisplay?.id)) || (sources || [])[0]
-    if (!matched || !matched.thumbnail || matched.thumbnail.isEmpty()) {
-      return { ok: false, error: selectCaptureErrorMessage({ platform: 'win32', kind: 'screen' }) }
-    }
-
-    const preview = processScreenPngBuffer(matched.thumbnail.toPNG())
-    if (!preview) {
-      return { ok: false, error: selectCaptureErrorMessage({ platform: 'win32', kind: 'screen' }) }
-    }
-    return { ok: true, preview }
-  } catch (_) {
-    return { ok: false, error: selectCaptureErrorMessage({ platform: 'win32', kind: 'screen' }) }
-  } finally {
-    screenCaptureInFlight = false
-    if (mainWasVisible && mainWindow && !mainWindow.isDestroyed()) {
-      try {
-        mainWindow.showInactive()
-        reRaiseAndPinWindows('capture-restore')
-      } catch (_) {
-        /* ignore */
-      }
-    }
-    if (bubbleWasVisible && bubbleWindow && !bubbleWindow.isDestroyed()) {
-      try {
-        bubbleWindow.showInactive()
-        await positionBubbleWindow()
-        if (chatInputOpen === 'input') {
-          bubbleWindow.setFocusable(true)
-          await focusChatWindow()
-        }
-      } catch (_) {
-        /* ignore */
-      }
-    }
-  }
 }
 
 /**
@@ -4422,7 +4227,7 @@ function registerIpcHandlers() {
   ipcMain.on('bubble:size', (_event, w, h) => {
     if (typeof w !== 'number' || typeof h !== 'number') return;
     w = Math.max(160, Math.min(600, Math.round(w)));
-    h = Math.max(40,  Math.min(500, Math.round(h)));
+    h = Math.max(40,  Math.min(640, Math.round(h)));
     if (w === currentBubbleW && h === currentBubbleH) return;
     console.log(`[bubble-size] ${currentBubbleW}x${currentBubbleH} -> ${w}x${h}`);
     currentBubbleW = w;
@@ -4794,10 +4599,6 @@ function registerIpcHandlers() {
 
   ipcMain.handle('chat:capture-text', async () => {
     return await captureSelectedTextAttachment()
-  })
-
-  ipcMain.handle('chat:capture-screen', async () => {
-    return await captureScreenAttachment()
   })
 
   ipcMain.handle('chat:clear-attachment', () => {

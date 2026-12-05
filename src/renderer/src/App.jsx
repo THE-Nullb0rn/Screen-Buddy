@@ -746,6 +746,10 @@ export default function App() {
             clearTimeout(chatInputTimerRef.current)
             chatInputTimerRef.current = null
           }
+          if (replyDismissTimerRef.current) {
+            clearTimeout(replyDismissTimerRef.current)
+            replyDismissTimerRef.current = null
+          }
         } else if (chatStateRef.current === 'input') {
           resetChatInputTimer()
         }
@@ -764,7 +768,9 @@ export default function App() {
           clearTimeout(chatInputTimerRef.current)
           chatInputTimerRef.current = null
         }
-        startReplyDismissTimer(replyDismissDurationRef.current)
+        if (!isCapturingAttachmentRef.current && !hasPendingAttachmentRef.current) {
+          startReplyDismissTimer(replyDismissDurationRef.current)
+        }
       }
     })
     return () => offAction()
@@ -951,7 +957,11 @@ export default function App() {
   const replyDismissDurationRef = useRef(12000)
 
   const startReplyDismissTimer = useCallback((duration) => {
-    if (replyDismissTimerRef.current) clearTimeout(replyDismissTimerRef.current)
+    if (replyDismissTimerRef.current) {
+      clearTimeout(replyDismissTimerRef.current)
+      replyDismissTimerRef.current = null
+    }
+    if (isCapturingAttachmentRef.current || hasPendingAttachmentRef.current) return
     replyDismissTimerRef.current = setTimeout(() => {
       dismissChatReply()
     }, duration)

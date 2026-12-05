@@ -1,9 +1,7 @@
 'use strict'
 
 const MAX_ATTACHMENT_CHARS = 8000
-const MAX_ATTACHMENT_IMAGE_SIDE = 1600
 const PREVIEW_TEXT_MAX_CHARS = 220
-const PREVIEW_THUMBNAIL_MAX_SIDE = 240
 
 /**
  * Clamp attached text to MAX_ATTACHMENT_CHARS.
@@ -51,29 +49,6 @@ function buildTextPreview(text, truncated) {
 }
 
 /**
- * Compute target dimensions so longest side is at most maxSide.
- * @param {number} width
- * @param {number} height
- * @param {number} [maxSide]
- * @returns {{ width: number, height: number, scaled: boolean }}
- */
-function computeScaledDimensions(width, height, maxSide = MAX_ATTACHMENT_IMAGE_SIDE) {
-  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
-    return { width: 0, height: 0, scaled: false }
-  }
-  const longest = Math.max(width, height)
-  if (longest <= maxSide) {
-    return { width: Math.round(width), height: Math.round(height), scaled: false }
-  }
-  const ratio = maxSide / longest
-  return {
-    width: Math.max(1, Math.round(width * ratio)),
-    height: Math.max(1, Math.round(height * ratio)),
-    scaled: true,
-  }
-}
-
-/**
  * Pick the best text MIME type from `wl-paste --primary --list-types` output.
  * Returns null if no text MIME type is present.
  * @param {string} mimeListOutput
@@ -100,21 +75,15 @@ function pickPreferredTextMimeType(mimeListOutput) {
 }
 
 /**
- * Select the user-facing error message for a failed capture operation.
- * Returns null when a Linux screen selection was cancelled with Esc.
- * @param {{ platform: string, kind: 'text'|'screen', code?: string, exitCode?: number|null, killed?: boolean, empty?: boolean, cancelled?: boolean }} info
- * @returns {string|null}
+ * Select the user-facing error message for a failed text capture operation.
+ * @param {{ platform: string, code?: string, exitCode?: number|null, killed?: boolean, empty?: boolean }} info
+ * @returns {string}
  */
-function selectCaptureErrorMessage({ platform, kind, code, exitCode, killed, empty, cancelled }) {
-  if (kind === 'screen' && cancelled) {
-    return null
-  }
+function selectCaptureErrorMessage({ platform, code, exitCode, killed, empty }) {
   if (code === 'ENOENT') {
-    return kind === 'text'
-      ? 'Install wl-clipboard to use this'
-      : 'Install grim and slurp to use this'
+    return 'Install wl-clipboard to use this'
   }
-  if (kind === 'text' && (empty || (platform !== 'win32' && exitCode === 1 && !killed))) {
+  if (empty || (platform !== 'win32' && exitCode === 1 && !killed)) {
     return platform === 'win32'
       ? 'Copy some text first'
       : "Couldn't get selected text from this app"
@@ -123,10 +92,10 @@ function selectCaptureErrorMessage({ platform, kind, code, exitCode, killed, emp
 }
 
 /**
- * Build Gemini request parts for a user turn, optionally including a pending attachment.
+ * Build Gemini request parts for a user turn, optionally including a pending text attachment.
  * @param {string} userMessage
- * @param {{ kind: 'text', text: string } | { kind: 'image', mimeType?: string, dataBase64: string } | null} attachment
- * @returns {Array<object>}
+ * @param {{ kind: 'text', text: string } | null} attachment
+ * @returns {Array<{ text: string }>}
  */
 function buildGeminiTurnParts(userMessage, attachment) {
   const trimmed = typeof userMessage === 'string' ? userMessage.trim() : ''
@@ -138,23 +107,13 @@ function buildGeminiTurnParts(userMessage, attachment) {
       ? [{ text: trimmed }, { text: attachment.text }]
       : [{ text: attachment.text }]
   }
-  if (attachment.kind === 'image') {
-    const promptPart = { text: trimmed || 'Please look at this attached image.' }
-    const imagePart = {
-      inlineData: {
-        mimeType: attachment.mimeType || 'image/png',
-        data: attachment.dataBase64,
-      },
-    }
-    return [promptPart, imagePart]
-  }
   return trimmed ? [{ text: trimmed }] : []
 }
 
 /**
- * Build sanitized chatHistory parts for a succeeded turn (never stores image payloads).
+ * Build in-memory chatHistory parts for a succeeded turn, keeping attached text (8000-char limit).
  * @param {string} userMessage
- * @param {{ kind: 'text', text: string } | { kind: 'image' } | null} attachment
+ * @param {{ kind: 'text', text: string } | null} attachment
  * @returns {Array<{ text: string }>}
  */
 function buildHistoryTurnParts(userMessage, attachment) {
@@ -162,27 +121,20 @@ function buildHistoryTurnParts(userMessage, attachment) {
   if (!attachment) {
     return trimmed ? [{ text: trimmed }] : []
   }
-  if (attachment.kind === 'image') {
-    const note = trimmed ? `${trimmed} [Attached screenshot]` : '[Attached screenshot]'
-    return [{ text: note }]
-  }
   if (attachment.kind === 'text') {
-    const note = trimmed
-      ? `${trimmed}\n\n[Attached text (${String(attachment.text || '').length} chars)]`
-      : `[Attached text (${String(attachment.text || '').length} chars)]`
-    return [{ text: note }]
+    const limited = limitAttachmentText(attachment.text)
+    return trimmed
+      ? [{ text: trimmed }, { text: limited.text }]
+      : [{ text: limited.text }]
   }
   return trimmed ? [{ text: trimmed }] : []
 }
 
 module.exports = {
   MAX_ATTACHMENT_CHARS,
-  MAX_ATTACHMENT_IMAGE_SIDE,
   PREVIEW_TEXT_MAX_CHARS,
-  PREVIEW_THUMBNAIL_MAX_SIDE,
   limitAttachmentText,
   buildTextPreview,
-  computeScaledDimensions,
   pickPreferredTextMimeType,
   selectCaptureErrorMessage,
   buildGeminiTurnParts,
