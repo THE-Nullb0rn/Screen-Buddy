@@ -6,6 +6,8 @@
  * without errors, console warnings, or retries.
  */
 
+import { evaluateSoundPermission } from './priorityRules.js'
+
 const soundModules = import.meta.glob('./assets/sounds/*.{ogg,mp3,wav}', {
   eager: true,
   import: 'default',
@@ -52,39 +54,57 @@ function resolveSoundUrl(clipName) {
   return null
 }
 
-export function playSound(clipName, { settings, paused, isAsleep }) {
-  const isDebug = Boolean(settings?.developerMode) || (typeof process !== 'undefined' && (process.env?.SCREEN_BUDDY_DEBUG === '1' || process.env?.NODE_ENV === 'development'))
-  let blockGate = null
-  if (paused) blockGate = 'paused'
-  else if (!settings?.soundEffects) blockGate = '!soundEffects'
-  else if (clipName === 'reminder' && settings.reminderSound === false) blockGate = 'reminderSound=false'
-  else if (clipName === 'chat_reply' && !settings.notificationSounds) blockGate = '!notificationSounds'
-  else if (CAT_VOICE_CLIPS.has(clipName) && !settings.catVoiceSounds) blockGate = '!catVoiceSounds'
-  else if (CAT_VOICE_CLIPS.has(clipName) && isAsleep) blockGate = 'isAsleep'
+export function playSound(
+  clipName,
+  {
+    settings,
+    paused = false,
+    isAsleep = false,
+    isQuitting = false,
+    isDragging = false,
+    isDropFalling = false,
+    isStayPut = false,
+    chatOpen = false,
+    reason = '',
+    isOverride = false,
+    cooldownMs = null,
+    nowMs = Date.now(),
+  } = {}
+) {
+  const isDebug =
+    Boolean(settings?.developerMode) ||
+    (typeof process !== 'undefined' && (process.env?.SCREEN_BUDDY_DEBUG === '1' || process.env?.NODE_ENV === 'development'))
+
+  const gate = evaluateSoundPermission({
+    isQuitting,
+    isHidden: Boolean(paused),
+    isDragging,
+    isDropFalling,
+    isStayPut,
+    isAsleep,
+    chatOpen,
+    clip: clipName,
+    reason,
+    soundEffects: Boolean(settings?.soundEffects),
+    catVoiceSounds: Boolean(settings?.catVoiceSounds),
+    reminderSound: settings?.reminderSound !== false,
+    notificationSounds: Boolean(settings?.notificationSounds),
+    needsMeowWhenIgnored: settings?.needsMeowWhenIgnored !== false,
+    isOverride,
+  })
 
   if (isDebug) {
-    console.log(`[sound] clip=${clipName} paused=${Boolean(paused)} isAsleep=${Boolean(isAsleep)} soundEffects=${settings?.soundEffects} soundVolume=${settings?.soundVolume} result=${blockGate ? 'BLOCKED:' + blockGate : 'PLAYED'}`)
+    console.log(
+      `[sound] clip=${clipName} reason=${reason || '-'} paused=${Boolean(paused)} isAsleep=${Boolean(isAsleep)} soundEffects=${settings?.soundEffects} soundVolume=${settings?.soundVolume} result=${gate.allowed ? 'PLAYED' : 'BLOCKED:' + gate.blockReason}`
+    )
   }
 
-  if (paused) return
+  if (!gate.allowed) return false
 
-  // Master switch: Sound Effects must be ON
-  if (!settings?.soundEffects) return
-
-  // Per-sound gating
-  if (clipName === 'reminder') {
-    if (settings.reminderSound === false) return
-  } else if (clipName === 'chat_reply') {
-    if (!settings.notificationSounds) return
-  } else if (CAT_VOICE_CLIPS.has(clipName)) {
-    if (!settings.catVoiceSounds) return
-    // No cat voice while asleep
-    if (isAsleep) return
-
-    const now = Date.now()
-    // At least 1.5s between cat voice clips
-    if (now - lastVoiceTime < 1500) return
-    lastVoiceTime = now
+  if (CAT_VOICE_CLIPS.has(clipName) && !isOverride) {
+    const minCooldown = typeof cooldownMs === 'number' ? cooldownMs : 1500
+    if (nowMs - lastVoiceTime < minCooldown) return false
+    lastVoiceTime = nowMs
 
     // At most one cat voice clip at a time
     if (currentVoiceAudio) {
@@ -101,7 +121,7 @@ export function playSound(clipName, { settings, paused, isAsleep }) {
   const url = resolveSoundUrl(clipName)
   if (!url) {
     // Missing file is silent
-    return
+    return false
   }
 
   try {
@@ -129,7 +149,9 @@ export function playSound(clipName, { settings, paused, isAsleep }) {
         cleanupAudio()
       })
     }
+    return true
   } catch (_err) {
     // Never block, never throw, never retry
+    return false
   }
 }

@@ -1,3 +1,5 @@
+import { evaluateSoundPermission } from './priorityRules.js'
+
 /**
  * Walk planner constants and calculation utilities for Screen Buddy.
  * Used by Mascot.jsx and verified directly in walk-planner.test.js.
@@ -216,24 +218,37 @@ export function shouldPlayMeow({
   pose,
   dragging = false,
   dragPointerDown = false,
+  falling = false,
+  stayPut = false,
+  chatOpen = false,
   reason,
   nowMs = Date.now(),
   lastMeowTimeMs = 0,
   paused = false,
   settings = null,
 }) {
-  if (isOverride) return true
-  if (pose === 'sleep') return false
-  if (dragging || dragPointerDown) return false
+  if (isOverride) {
+    return evaluateSoundPermission({ isOverride: true }).allowed
+  }
   if (pose === 'typing' || pose === 'typingfast') return false
 
   const cooldown = (reason === 'reminder' || reason === 'hunger' || reason === 'need_escalation') ? 4000 : 12000
   if (nowMs - lastMeowTimeMs < cooldown) return false
 
-  if (paused) return false
-  if (!settings?.soundEffects) return false
-  if (!settings?.catVoiceSounds) return false
-  return true
+  return evaluateSoundPermission({
+    isHidden: Boolean(paused),
+    isDragging: Boolean(dragging || dragPointerDown),
+    isDropFalling: Boolean(falling),
+    isStayPut: Boolean(stayPut),
+    isAsleep: pose === 'sleep',
+    chatOpen: Boolean(chatOpen),
+    clip: 'meow',
+    reason: reason || '',
+    soundEffects: Boolean(settings?.soundEffects),
+    catVoiceSounds: Boolean(settings?.catVoiceSounds),
+    needsMeowWhenIgnored: settings?.needsMeowWhenIgnored !== false,
+    isOverride: false,
+  }).allowed
 }
 
 /**

@@ -182,6 +182,8 @@ export function useReminders({
         settings: settingsRef.current,
         paused: pausedRef.current,
         isAsleep: isAsleepRef.current,
+        chatOpen: chatStateRef.current !== 'idle',
+        reason: 'reminder',
       })
     }
 

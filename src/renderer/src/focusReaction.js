@@ -1,3 +1,5 @@
+import { evaluateAnimationPermission, CARD_TIER } from './priorityRules.js'
+
 export const APP_FOCUS_COOLDOWN_MS = 120_000
 
 const BLOCKED_POSES = new Set([
@@ -26,10 +28,12 @@ export function isFocusReactionEligible(
     dragPointerDown = false,
     falling = false,
     walking = false,
+    stayPut = false,
     isCareAction = false,
     isHoveringHead = false,
     chatState = 'idle',
     isReminder = false,
+    activeCard = CARD_TIER.NONE,
     paused = false,
     oneShotPose = null,
     isReactionActive = false,
@@ -40,15 +44,21 @@ export function isFocusReactionEligible(
 ) {
   if (!appFocusReaction) return false
   if (lastReactionAt > 0 && now - lastReactionAt < APP_FOCUS_COOLDOWN_MS) return false
-  if (paused) return false
-  if (isReminder) return false
-  if (chatState !== 'idle') return false
-  if (wakingUp) return false
-  if (dragging || dragPointerDown) return false
-  if (falling) return false
-  if (walking) return false
-  if (isCareAction) return false
-  if (isHoveringHead) return false
+
+  const effectiveCard = isReminder ? CARD_TIER.REMINDER : activeCard
+  const animPerm = evaluateAnimationPermission({
+    isHidden: Boolean(paused),
+    isDragging: Boolean(dragging || dragPointerDown),
+    isDropFalling: Boolean(falling),
+    isStayPut: Boolean(stayPut),
+    isAsleep: pose === 'sleep',
+    chatOpen: chatState !== 'idle',
+    activeCard: effectiveCard,
+    kind: 'reaction_focus',
+  })
+  if (!animPerm.allowed) return false
+
+  if (wakingUp || walking || isCareAction || isHoveringHead) return false
   if (oneShotPose || isReactionActive || pomodoroCelebrating || isChasing) return false
 
   const currentPose = String(pose || 'idle')

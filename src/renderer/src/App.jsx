@@ -17,6 +17,7 @@ import { useNeeds } from './hooks/useHunger'
 import { useReminders, REMINDER_STATE } from './hooks/useReminders'
 import { playSound, stopActiveSounds } from './soundManager'
 import { computeEffectivePauseState } from './pauseState'
+import { evaluateCardVisibility } from './priorityRules'
 import {
   canShowStayPutCheckIn,
   formatStayPutCheckInMessage,
@@ -77,8 +78,19 @@ export default function App() {
   const [isSystemIdle, setIsSystemIdle] = useState(false)
   const [notificationVisible, setNotificationVisible] = useState(false)
 
-  // Cat sleep state
+  // Cat sleep & drag/fall state mirrored from Mascot
   const [isAsleep, setIsAsleep] = useState(false)
+  const [dragFallState, setDragFallState] = useState({ isDragging: false, isDropFalling: false })
+  const dragFallStateRef = useRef(dragFallState)
+  dragFallStateRef.current = dragFallState
+  const handleDragFallChange = useCallback((next) => {
+    setDragFallState((prev) => {
+      const nextDragging = Boolean(next?.isDragging)
+      const nextFalling = Boolean(next?.isDropFalling)
+      if (prev.isDragging === nextDragging && prev.isDropFalling === nextFalling) return prev
+      return { isDragging: nextDragging, isDropFalling: nextFalling }
+    })
+  }, [])
 
   // ── Reminders hook ─────────────────────────────────────────────────────────
   const {
@@ -148,6 +160,36 @@ export default function App() {
     }
   }, [isAsleep, isDebug])
 
+  const settingsRef = useRef(settings)
+  const autoPausedRef = useRef(autoPaused)
+  const isAsleepRef = useRef(isAsleep)
+  const stayPutRef = useRef(stayPut)
+  const isReminderActiveRef = useRef(isReminderActive)
+  const showHungerRef = useRef(showHunger)
+  const showThirstRef = useRef(showThirst)
+
+  useEffect(() => { settingsRef.current = settings }, [settings])
+  useEffect(() => { autoPausedRef.current = autoPaused }, [autoPaused])
+  useEffect(() => { isAsleepRef.current = isAsleep }, [isAsleep])
+  stayPutRef.current = stayPut
+  isReminderActiveRef.current = isReminderActive
+  showHungerRef.current = showHunger
+  showThirstRef.current = showThirst
+  useEffect(() => { window.api.sendReminderState?.(reminderState) }, [reminderState])
+
+  const playAppSound = useCallback((clipName, overrides = {}) => {
+    return playSound(clipName, {
+      settings: settingsRef.current,
+      paused: autoPausedRef.current,
+      isAsleep: isAsleepRef.current,
+      isDragging: dragFallStateRef.current.isDragging,
+      isDropFalling: dragFallStateRef.current.isDropFalling,
+      isStayPut: stayPutRef.current,
+      chatOpen: chatStateRef.current !== 'idle',
+      ...overrides,
+    })
+  }, [])
+
   const playedInitialHungerMeowRef = useRef(false)
   useEffect(() => {
     if (hungerState !== 'ACTIVE') {
@@ -157,14 +199,10 @@ export default function App() {
     if (showHunger && !playedInitialHungerMeowRef.current) {
       playedInitialHungerMeowRef.current = true
       if (settings?.notificationsEnabled !== false) {
-        playSound('meow_hungry', {
-          settings,
-          paused: autoPaused,
-          isAsleep,
-        })
+        playAppSound('meow_hungry', { reason: 'hunger' })
       }
     }
-  }, [hungerState, showHunger, settings, autoPaused, isAsleep])
+  }, [hungerState, showHunger, settings, playAppSound])
 
   const playedInitialThirstMeowRef = useRef(false)
   useEffect(() => {
@@ -175,28 +213,15 @@ export default function App() {
     if (showThirst && !playedInitialThirstMeowRef.current) {
       playedInitialThirstMeowRef.current = true
       if (settings?.notificationsEnabled !== false) {
-        playSound('meow_hungry', {
-          settings,
-          paused: autoPaused,
-          isAsleep,
-        })
+        playAppSound('meow_hungry', { reason: 'hunger' })
       }
     }
-  }, [thirstState, showThirst, settings, autoPaused, isAsleep])
+  }, [thirstState, showThirst, settings, playAppSound])
 
   const handleSleepChangeCombined = useCallback((sleeping) => {
     setIsAsleep(sleeping)
     handleSleepChange(sleeping)
   }, [handleSleepChange])
-
-  const settingsRef = useRef(settings)
-  const autoPausedRef = useRef(autoPaused)
-  const isAsleepRef = useRef(isAsleep)
-
-  useEffect(() => { settingsRef.current = settings }, [settings])
-  useEffect(() => { autoPausedRef.current = autoPaused }, [autoPaused])
-  useEffect(() => { isAsleepRef.current = isAsleep }, [isAsleep])
-  useEffect(() => { window.api.sendReminderState?.(reminderState) }, [reminderState])
 
   const [hungerExiting, setHungerExiting] = useState(false)
   const [thirstExiting, setThirstExiting] = useState(false)
@@ -339,6 +364,18 @@ export default function App() {
   const triggerRemark = useCallback((typeOrText) => {
     if (settingsRef.current?.notificationsEnabled === false) return
     if (settingsRef.current?.catRemarks === false) return
+    if (
+      autoPausedRef.current ||
+      dragFallStateRef.current.isDragging ||
+      dragFallStateRef.current.isDropFalling ||
+      isAsleepRef.current ||
+      chatStateRef.current !== 'idle' ||
+      isReminderActiveRef.current ||
+      showHungerRef.current ||
+      showThirstRef.current
+    ) {
+      return
+    }
 
     let text = ''
     if (REMARKS[typeOrText]) {
@@ -381,6 +418,7 @@ export default function App() {
 
   const triggerCheckInRemark = useCallback((text) => {
     if (!text) return
+    if (autoPausedRef.current || dragFallStateRef.current.isDragging || dragFallStateRef.current.isDropFalling) return
     if (remarkDismissTimerRef.current) clearTimeout(remarkDismissTimerRef.current)
     if (remarkExitTimerRef.current) clearTimeout(remarkExitTimerRef.current)
 
@@ -482,6 +520,11 @@ export default function App() {
   // the normal completion card. The cleanup lets Stop / Reset cancel it.
   useEffect(() => {
     if (!pomodoroCelebrating) return
+    if (autoPaused) {
+      setPomodoroCelebrating(false)
+      triggerReminder('pomodoroWorkEnd')
+      return undefined
+    }
 
     const celebrationTimer = setTimeout(() => {
       if (process.env.NODE_ENV === 'development') {
@@ -492,7 +535,7 @@ export default function App() {
     }, POMODORO_CELEBRATION_MS)
 
     return () => clearTimeout(celebrationTimer)
-  }, [pomodoroCelebrating, triggerReminder])
+  }, [pomodoroCelebrating, autoPaused, triggerReminder])
 
   // ── Pomodoro & Stopwatch Tick ─────────────────────────────────────────────
   useEffect(() => {
@@ -708,10 +751,10 @@ export default function App() {
   useEffect(() => {
     if (isDebug) {
       window.__sbTestSounds = () => {
-        playSound('purr', { settings: settingsRef.current, paused: autoPausedRef.current, isAsleep: isAsleepRef.current })
-        playSound('meow_happy', { settings: settingsRef.current, paused: autoPausedRef.current, isAsleep: false })
-        playSound('reminder', { settings: settingsRef.current, paused: autoPausedRef.current, isAsleep: isAsleepRef.current })
-        playSound('chat_reply', { settings: settingsRef.current, paused: autoPausedRef.current, isAsleep: isAsleepRef.current })
+        playAppSound('purr')
+        playAppSound('meow_happy', { isAsleep: false })
+        playAppSound('reminder')
+        playAppSound('chat_reply')
       }
       window.__sbDismissReminder = () => {
         dismissReminder()
@@ -721,7 +764,7 @@ export default function App() {
         delete window.__sbDismissReminder
       }
     }
-  }, [isDebug, dismissReminder])
+  }, [isDebug, dismissReminder, playAppSound])
 
   // ── IPC: desktop notifications & app updates ──────────────────────────────
   useEffect(() => {
@@ -759,68 +802,46 @@ export default function App() {
   }, [])
 
   // ── Push card-state snapshot to bubble window ─────────────────────────────
-  // Computed once and sent whenever any relevant state changes.
-  // hasContent drives the bubble window visibility decision in main.js.
+  // Computed via unified evaluateCardVisibility in priorityRules.js.
+  const cardVisibility = evaluateCardVisibility({
+    isHidden: autoPaused,
+    isDragging: dragFallState.isDragging,
+    isDropFalling: dragFallState.isDropFalling,
+    isAsleep,
+    chatState,
+    chatExiting,
+    notificationsEnabled: settings?.notificationsEnabled !== false,
+    reminderNotifications: settings?.reminderNotifications !== false,
+    mediaReaction: Boolean(settings?.mediaReaction),
+    notificationCardMusic: settings?.notificationCardMusic !== false,
+    notificationCardUpdates: settings?.notificationCardUpdates !== false,
+    catRemarks: settings?.catRemarks !== false,
+    isReminderActive,
+    reminderState,
+    showHunger,
+    hungerExiting,
+    showThirst,
+    thirstExiting,
+    activeNeedCard,
+    timerMode,
+    nowPlayingVisible,
+    nowPlayingExiting,
+    hasMediaMetadata: Boolean(mediaStatus.title || mediaStatus.artist),
+    hasUpdateNotice: Boolean(activeUpdateNotice?.version),
+    remarkVisible,
+    remarkExiting,
+    hasRemarkText: Boolean(remarkText),
+    remarkSource,
+  })
+  const cardVisibilityRef = useRef(cardVisibility)
+  cardVisibilityRef.current = cardVisibility
+
   useEffect(() => {
-    const masterCardsEnabled = settings?.notificationsEnabled !== false
-
-    const showReminderCard = Boolean(
-      masterCardsEnabled &&
-      isReminderActive &&
-      (reminderState === REMINDER_STATE.ACTIVE || reminderState === REMINDER_STATE.EXIT) &&
-      settings?.reminderNotifications !== false
-    )
-
-    const showTimer = timerMode !== 'none' && reminderState !== REMINDER_STATE.ACTIVE
-    const effectiveShowNowPlaying = Boolean(
-      masterCardsEnabled &&
-      Boolean(settings?.mediaReaction) &&
-      settings?.notificationCardMusic !== false &&
-      (nowPlayingVisible || nowPlayingExiting) &&
-      Boolean(mediaStatus.title || mediaStatus.artist) &&
-      !isReminderActive
-    )
-    const effectiveShowHunger = Boolean(
-      masterCardsEnabled &&
-      (showHunger || hungerExiting)
-    )
-    const effectiveShowThirst = Boolean(
-      masterCardsEnabled &&
-      (showThirst || thirstExiting)
-    )
-    const isStayPutRemark =
-      remarkSource === 'indicator' ||
-      remarkSource === 'stay_put_checkin' ||
-      remarkText === "I'll stay here" ||
-      remarkText === "Free to roam"
-    const effectiveShowRemark = Boolean(
-      masterCardsEnabled &&
-      (settings?.catRemarks !== false || isStayPutRemark) &&
-      (remarkVisible || remarkExiting) &&
-      remarkText
-    )
-    const effectiveShowUpdate = Boolean(
-      masterCardsEnabled &&
-      settings?.notificationCardUpdates !== false &&
-      activeUpdateNotice?.version
-    )
-
-    const hasContent =
-      (masterCardsEnabled && settings?.reminderNotifications !== false && isReminderActive) ||
-      showTimer ||
-      effectiveShowHunger ||
-      effectiveShowThirst ||
-      effectiveShowNowPlaying ||
-      effectiveShowRemark ||
-      effectiveShowUpdate ||
-      chatState !== 'idle' ||
-      chatExiting
-
     window.api.bubble?.sendCardState({
-      hasContent,
+      hasContent: cardVisibility.hasContent,
       notificationAnimations: settings?.notificationAnimations !== false,
-      chatState,
-      chatExiting,
+      chatState: cardVisibility.showChat ? chatState : 'idle',
+      chatExiting: cardVisibility.showChat ? chatExiting : false,
       chatThinkingIndicator: settings?.chatThinkingIndicator !== false,
       chatReply,
       chatWindowTransparency: settings?.chatWindowTransparency ?? 85,
@@ -828,60 +849,53 @@ export default function App() {
       // Reminder
       reminderState,
       reminderType,
-      isReminderActive,
-      showReminderCard,
+      isReminderActive: Boolean(isReminderActive && !autoPaused && !dragFallState.isDragging && !dragFallState.isDropFalling && !cardVisibility.showChat),
+      showReminderCard: cardVisibility.showReminderCard,
       reminderData,
       canSnooze: canSnooze !== false,
       // Hunger & Thirst
-      showHunger: effectiveShowHunger,
-      hungerExiting,
-      showThirst: effectiveShowThirst,
-      thirstExiting,
+      showHunger: cardVisibility.showHunger,
+      hungerExiting: cardVisibility.showHunger ? hungerExiting : false,
+      showThirst: cardVisibility.showThirst,
+      thirstExiting: cardVisibility.showThirst ? thirstExiting : false,
       // Remark
-      showRemark: effectiveShowRemark,
-      remarkExiting,
+      showRemark: cardVisibility.showRemark,
+      remarkExiting: cardVisibility.showRemark ? remarkExiting : false,
       remarkText,
       // Update alert
-      showUpdateCard: effectiveShowUpdate,
+      showUpdateCard: cardVisibility.showUpdateCard,
       updateVersion: activeUpdateNotice?.version || null,
       // Timer
-      showTimer,
+      showTimer: cardVisibility.showTimer,
       timerMode,
       timerFormatted: formatTime(timerSeconds),
       // Now Playing
-      showNowPlaying: effectiveShowNowPlaying,
-      nowPlayingExiting,
+      showNowPlaying: cardVisibility.showNowPlaying,
+      nowPlayingExiting: cardVisibility.showNowPlaying ? nowPlayingExiting : false,
       mediaTitle: mediaStatus.title,
       mediaArtist: mediaStatus.artist,
     })
   }, [
+    cardVisibility,
+    autoPaused,
+    dragFallState.isDragging,
+    dragFallState.isDropFalling,
     isReminderActive,
     reminderState,
     reminderType,
     reminderData,
     canSnooze,
-    settings?.notificationsEnabled,
-    settings?.reminderNotifications,
-    settings?.notificationCardMusic,
-    settings?.notificationCardUpdates,
     settings?.notificationAnimations,
     settings?.chatThinkingIndicator,
-    settings?.mediaReaction,
     settings?.chatWindowTransparency,
     settings?.chatBlurBackground,
-    settings?.catRemarks,
-    showHunger,
     hungerExiting,
-    showThirst,
     thirstExiting,
-    remarkVisible,
     remarkExiting,
     remarkText,
-    remarkSource,
     activeUpdateNotice,
     timerMode,
     timerSeconds,
-    nowPlayingVisible,
     nowPlayingExiting,
     mediaStatus,
     chatState,
@@ -896,16 +910,13 @@ export default function App() {
       const baseDelay = (8 + Math.random() * 12) * 60 * 1000
       const delayMs = settingsRef.current?.limitBackgroundCpu ? baseDelay * 2 : baseDelay
       timeoutId = setTimeout(() => {
+        const cv = cardVisibilityRef.current
         const canShow = (
-          settingsRef.current?.notificationsEnabled !== false &&
-          settingsRef.current?.catRemarks !== false &&
           !autoPausedRef.current &&
+          !dragFallStateRef.current.isDragging &&
+          !dragFallStateRef.current.isDropFalling &&
           !isAsleepRef.current &&
-          !isReminderActive &&
-          !showHunger &&
-          !nowPlayingVisible &&
-          chatState === 'idle' &&
-          !remarkVisible
+          !cv?.hasContent
         )
         if (canShow) {
           triggerRemark('idle')
@@ -918,7 +929,7 @@ export default function App() {
     return () => {
       if (timeoutId) clearTimeout(timeoutId)
     }
-  }, [isReminderActive, showHunger, nowPlayingVisible, chatState, remarkVisible, triggerRemark])
+  }, [triggerRemark])
 
 
   // ── IPC: media playback status ────────────────────────────────────────────
@@ -1158,11 +1169,7 @@ export default function App() {
       if (isSuccess) {
         hasPendingAttachmentRef.current = false
         lastSendHadAttachmentRef.current = false
-        playSound('chat_reply', {
-          settings: settingsRef.current,
-          paused: autoPausedRef.current,
-          isAsleep: isAsleepRef.current,
-        })
+        playAppSound('chat_reply', { reason: 'chat_reply' })
       }
     }).catch((err) => {
       if (timedOut || chatSendRequestIdRef.current !== currentRequestId) {
@@ -1177,7 +1184,7 @@ export default function App() {
       setChatAnimPhase('done')
       console.error(err)
     })
-  }, [])
+  }, [playAppSound])
 
   const handleChatOpen = useCallback(() => {
     if (settingsRef.current?.chatEnabled === false) {
@@ -1341,15 +1348,16 @@ export default function App() {
         paused={autoPaused}
         animationFps={settings.animationFps}
         reduceResourceUsage={settings.reduceResourceUsage}
-        onPetStart={() => playSound('purr', { settings, paused: autoPaused, isAsleep })}
-        onEatStart={() => playSound('munch', { settings, paused: autoPaused, isAsleep })}
-        onFeedComplete={() => playSound('meow_happy', { settings, paused: autoPaused, isAsleep })}
-        onWaterComplete={() => playSound('meow_happy', { settings, paused: autoPaused, isAsleep })}
-        onLeftClickReact={() => playSound('meow_happy', { settings, paused: autoPaused, isAsleep })}
-        onWakeUpClick={() => playSound('meow_happy', { settings, paused: autoPaused, isAsleep: false })}
+        onDragFallChange={handleDragFallChange}
+        onPetStart={() => playAppSound('purr', { reason: 'pet' })}
+        onEatStart={() => playAppSound('munch', { reason: 'eat' })}
+        onFeedComplete={() => playAppSound('meow_happy', { reason: 'eat' })}
+        onWaterComplete={() => playAppSound('meow_happy', { reason: 'eat' })}
+        onLeftClickReact={() => playAppSound('meow_happy', { reason: 'click' })}
+        onWakeUpClick={() => playAppSound('meow_happy', { isAsleep: false, reason: 'wake_click' })}
         onTriggerRemark={triggerRemark}
-        onCallMeow={() => playSound('meow_happy', { settings, paused: autoPaused, isAsleep: false })}
-        onLaunchMeow={() => playSound('meow_happy', { settings, paused: false, isAsleep: false })}
+        onCallMeow={() => playAppSound('meow_happy', { isAsleep: false, reason: 'call' })}
+        onLaunchMeow={() => playAppSound('meow_happy', { paused: false, isAsleep: false, reason: 'launch' })}
         developerMode={Boolean(settings.developerMode)}
         moodEnabled={settings.moodEnabled !== false}
         moodIndicator={settings.moodIndicator || 'hover'}

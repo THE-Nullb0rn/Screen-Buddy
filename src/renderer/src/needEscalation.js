@@ -1,3 +1,10 @@
+import {
+  evaluateMovementPermission,
+  evaluateSoundPermission,
+  evaluateAnimationPermission,
+  CARD_TIER,
+} from './priorityRules.js'
+
 /**
  * Pure decision, timing, exclusivity, and Stay put check-in helpers for
  * Hunger & Thirst needs and ignored-need escalation.
@@ -245,17 +252,57 @@ export function evaluateNeedEscalation({
     }
   }
 
-  const meowIntervalMs = meowEnabled
+  const needCardTier = activeNeed === 'thirst' ? CARD_TIER.THIRST : CARD_TIER.HUNGER
+  const walkAllowed = rawStage === 'follow' && evaluateMovementPermission({
+    isQuitting,
+    isHidden,
+    isDragging,
+    isStayPut,
+    isAsleep,
+    chatOpen,
+    activeCard: needCardTier,
+    kind: 'escalation',
+  }).allowed
+
+  const soundAllowed = (rawStage === 'meow' || rawStage === 'follow') && evaluateSoundPermission({
+    isQuitting,
+    isHidden,
+    isDragging,
+    isStayPut,
+    isAsleep,
+    chatOpen,
+    clip: 'meow',
+    reason: 'need_escalation',
+    soundEffects: true,
+    catVoiceSounds: true,
+    needsMeowWhenIgnored: meowEnabled,
+  }).allowed
+
+  const meowIntervalMs = soundAllowed
     ? (rawStage === 'follow' ? thresholds.stage2MeowMs : thresholds.stage1MeowMs)
     : null
 
+  const swatAllowed = rawStage === 'follow' && evaluateAnimationPermission({
+    isQuitting,
+    isHidden,
+    isDragging,
+    isStayPut,
+    isAsleep,
+    chatOpen,
+    activeCard: needCardTier,
+    escalationCanPester: true,
+    escalationCanWalk: walkAllowed,
+    escalationCanSwat: Boolean(swatEnabled),
+    kind: 'escalation_swat',
+  }).allowed
+
   return {
     canCount: true,
-    canPester: rawStage === 'follow' || Boolean(meowIntervalMs),
+    canPester: walkAllowed || Boolean(meowIntervalMs),
     stage: rawStage,
     meowIntervalMs,
-    canWalk: rawStage === 'follow',
-    canSwat: rawStage === 'follow' && Boolean(swatEnabled),
+    canWalk: walkAllowed,
+    canSwat: swatAllowed,
     blockReason: null,
   }
 }

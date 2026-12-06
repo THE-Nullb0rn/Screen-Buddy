@@ -91,7 +91,7 @@ const {
   parseHyprlandLockedOutput,
   isClientOffscreen,
   shouldBlockWindowMoveWhileParked,
-  evaluateStayPutMoveGate,
+  createDropFallQueueManager,
   isFastTimingsEnv,
 } = require('./appLifecycleHelpers')
 const {
@@ -3865,17 +3865,14 @@ function registerIpcHandlers() {
   // is already in-flight we skip until it finishes, then immediately flush
   // the newest queued position.
 
-  let _movePending = null   // { x, y } — latest requested position
-  let _moveInFlight = false // true while a hyprctl process is running
+  const moveQueue = createDropFallQueueManager()
   let _moveTimer = null     // setInterval handle
   let lastBlockedMoveReason = null
-  let isDropFallActive = false
-  let lastUserDragDrop = null
   const util = require('util')
   const execFile = util.promisify(require('child_process').execFile)
 
   clearPendingMoveQueueFn = () => {
-    _movePending = null
+    moveQueue.clearPending()
     if (_moveTimer) {
       clearInterval(_moveTimer)
       _moveTimer = null
@@ -3883,35 +3880,31 @@ function registerIpcHandlers() {
   }
 
   async function flushMove() {
-    if (isShuttingDown || !_movePending) {
-      if (isShuttingDown) clearPendingMoveQueueFn()
-      return
-    }
-    const pendingCenterX = _movePending.x + NORMAL_CAT_CX
-    const pendingCenterY = _movePending.y + NORMAL_CAT_CY
-    const flushGate = evaluateStayPutMoveGate({
+    const step = moveQueue.beginFlush({
+      isShuttingDown,
       isParked,
       hidden: effectivePauseState(),
       isStayPut,
-      isDropFall: isDropFallActive,
-      moveX: pendingCenterX,
-      moveY: pendingCenterY,
-      lastDrop: lastUserDragDrop,
+      catCenterOffsetX: NORMAL_CAT_CX,
+      catCenterOffsetY: NORMAL_CAT_CY,
     })
-    if (!flushGate.allowed) {
-      clearPendingMoveQueueFn()
+    if (step.action === 'noop' || step.action === 'blocked') {
+      if (isShuttingDown || step.action === 'blocked') {
+        if (_moveTimer) {
+          clearInterval(_moveTimer)
+          _moveTimer = null
+        }
+      }
       return
     }
-    if (_moveInFlight) return
-    const { x, y } = _movePending
-    _movePending = null
-    _moveInFlight = true
+    if (step.action === 'wait') return
+    const { x, y } = step
 
     const roundX = Math.round(x)
     const roundY = Math.round(y)
     if (!Number.isFinite(roundX) || !Number.isFinite(roundY)) {
       console.warn(`[display] invalid flushMove coordinates: x=${x} y=${y}`)
-      _moveInFlight = false
+      moveQueue.endFlush()
       return
     }
 
@@ -3940,8 +3933,8 @@ function registerIpcHandlers() {
     } catch (err) {
       console.error('[main] hyprctl spawn error:', err)
     } finally {
-      _moveInFlight = false
-      if (_movePending) {
+      const { hasPending } = moveQueue.endFlush()
+      if (hasPending) {
         flushMove()
       } else {
         onCatMoveQueueDrained()
@@ -4105,7 +4098,7 @@ function registerIpcHandlers() {
         `getBounds after=${JSON.stringify(boundsAfter)} ` +
         `(Electron size is not used to gate the renderer)`
       )
-      _movePending = null
+      moveQueue.clearPending()
       await resizeHyprlandWindow(width, height, 'window:mode drag-start')
       try {
         await execFile('hyprctl', ['dispatch', 'movewindowpixel', `exact 0 0,${HYPR_TITLE_MATCH}`])
@@ -4149,27 +4142,30 @@ function registerIpcHandlers() {
     return getCurrentCatDisplayGeometry()
   })
 
-  ipcMain.on('window:drop-fall-state', (_event, active) => {
-    isDropFallActive = Boolean(active)
-    if (!isDropFallActive) {
-      lastUserDragDrop = null
+  ipcMain.on('window:drop-fall-state', (_event, active, options) => {
+    const abort = Boolean(options?.abort)
+    moveQueue.setDropFallState(Boolean(active), { abort })
+    if (abort && _moveTimer) {
+      clearInterval(_moveTimer)
+      _moveTimer = null
     }
   })
 
   ipcMain.on('window:move', (event, x, y) => {
     lastCatBoundsRefreshTime = 0
 
-    const moveGate = evaluateStayPutMoveGate({
+    const moveGate = moveQueue.acceptIncomingMove({
       isParked,
       hidden: effectivePauseState(),
       isStayPut,
-      isDropFall: isDropFallActive,
       moveX: x,
       moveY: y,
-      lastDrop: lastUserDragDrop,
     })
     if (!moveGate.allowed) {
-      clearPendingMoveQueueFn()
+      if (moveGate.reason === 'parked' && _moveTimer) {
+        clearInterval(_moveTimer)
+        _moveTimer = null
+      }
       if (lastBlockedMoveReason !== moveGate.reason) {
         lastBlockedMoveReason = moveGate.reason
         const label = moveGate.reason === 'stay_put' ? 'stay put' : 'parked'
@@ -4219,7 +4215,7 @@ function registerIpcHandlers() {
           } catch (posErr) {
             console.warn('[display] mainWindow.setPosition error on Hyprland:', posErr.message)
           }
-          _movePending = { x: finalWx, y: finalWy }
+          moveQueue.enqueueMove(finalWx, finalWy, moveGate.dropFallApproved)
           if (!_moveTimer) {
             _moveTimer = setInterval(flushMove, 33) // ~30 fps
             flushMove() // fire immediately for the first move
@@ -4266,8 +4262,11 @@ function registerIpcHandlers() {
     const modeEnteredAt = Date.now()
     const { screen } = require('electron')
     if (mode === 'drag') {
-      isDropFallActive = false
-      lastUserDragDrop = null
+      moveQueue.onDragStartMode()
+      if (_moveTimer) {
+        clearInterval(_moveTimer)
+        _moveTimer = null
+      }
       bubblePositionGeneration++;
       if (bubbleFollowTrailingTimer) {
         clearTimeout(bubbleFollowTrailingTimer);
@@ -4316,7 +4315,7 @@ function registerIpcHandlers() {
             console.warn('[display] mainWindow.setPosition error in drag recovery:', posErr.message)
           }
           if (process.env.HYPRLAND_INSTANCE_SIGNATURE) {
-            _movePending = null
+            moveQueue.clearPendingOnly()
             try {
               await execFileAsync('hyprctl', ['dispatch', 'movewindowpixel', `exact ${recX} ${recY},${HYPR_TITLE_MATCH}`])
             } catch (err) {
@@ -4352,9 +4351,6 @@ function registerIpcHandlers() {
       const cy = isTreatment ? TREATMENT_CAT_CY : NORMAL_CAT_CY
 
       const [catX, catY] = args
-      if (!isTreatment && wasDragMode && Number.isFinite(catX) && Number.isFinite(catY)) {
-        lastUserDragDrop = { catX: Math.round(catX), catY: Math.round(catY), at: Date.now() }
-      }
       let verify = { applied: false, compositorSize: null, attempts: 0, elapsedMs: 0 }
       try {
         if (catX !== undefined && catY !== undefined) {
@@ -4373,12 +4369,15 @@ function registerIpcHandlers() {
               if (Number.isFinite(wx) && Number.isFinite(wy)) {
                 const finalWx = Math.round(wx)
                 const finalWy = Math.round(wy)
+                if (!isTreatment && wasDragMode) {
+                  moveQueue.recordUserDrop(finalWx + cx, finalWy + cy)
+                }
                 try {
                   mainWindow?.setPosition(finalWx, finalWy)
                 } catch (posErr) {
                   console.warn('[display] mainWindow.setPosition error in window:mode:', posErr.message)
                 }
-                _movePending = null
+                moveQueue.clearPendingOnly()
                 try {
                   await execFileAsync('hyprctl', ['dispatch', 'movewindowpixel', `exact ${finalWx} ${finalWy},${HYPR_TITLE_MATCH}`])
                   lastKnownCatWinX = finalWx
@@ -4392,6 +4391,9 @@ function registerIpcHandlers() {
               wx = clamped.winX
               wy = clamped.winY
               if (Number.isFinite(wx) && Number.isFinite(wy)) {
+                if (!isTreatment && wasDragMode) {
+                  moveQueue.recordUserDrop(wx + cx, wy + cy)
+                }
                 setWindowBoundsSafely(mainWindow, { x: wx, y: wy, width: currentWinW, height: currentWinH }, 'mainWindow-mode-mascot')
                 lastKnownCatWinX = wx
                 lastKnownCatWinY = wy

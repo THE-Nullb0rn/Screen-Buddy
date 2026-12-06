@@ -70,7 +70,11 @@ contextBridge.exposeInMainWorld('api', {
   moveWindow: (x, y) => safeSend('window:move', x, y),
   persistPosition: (x, y) => safeSend('window:persist-position', x, y),
   setWindowMode: (mode, ...args) => safeInvoke('window:mode', mode, ...args),
-  setDropFallState: (active) => safeSend('window:drop-fall-state', Boolean(active)),
+  setDropFallState: (active, options) => safeSend(
+    'window:drop-fall-state',
+    Boolean(active),
+    options && typeof options === 'object' ? { abort: Boolean(options.abort) } : undefined
+  ),
   openExternal: (url) => safeSend('app:open-external', url),
   copyText: (text) => safeInvoke('app:copy-text', text),
   getVersion: () => safeInvoke('app:get-version'),

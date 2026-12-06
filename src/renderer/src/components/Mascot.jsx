@@ -5,8 +5,14 @@ import animsManifest from '../assets/cat-sprite/anims/anims.json'
 import { useMood, moodModifiers, MOOD_EMOJIS } from '../hooks/useMood'
 import { isFocusReactionEligible, pickFocusReactionAnimation } from '../focusReaction'
 import { evaluateNeedEscalation, getNeedEscalationThresholds } from '../needEscalation'
-// Replace this file to change the meow.
-import meowUrl from '../assets/sounds/meow.wav'
+import {
+  evaluateMovementPermission,
+  evaluateAnimationPermission,
+  resolveActiveCardTier,
+  resolveTypingWakeRoll,
+} from '../priorityRules'
+import { runGravityDropFall } from '../gravityFall'
+import { playSound } from '../soundManager'
 
 const MARGIN = 16
 const SPRITE_WIDTH = 126
@@ -324,6 +330,7 @@ export default function Mascot({
   onEatStart,
   onFeedComplete,
   onWaterComplete,
+  onDragFallChange,
   onLeftClickReact,
   onWakeUpClick,
   onTriggerRemark,
@@ -363,7 +370,6 @@ export default function Mascot({
   const [headphonesOverride, setHeadphonesOverride] = useState(null)
   const headphonesOverrideRef = useRef(null)
   headphonesOverrideRef.current = headphonesOverride
-  const effectiveHeadphones = headphonesOverride !== null ? headphonesOverride : Boolean(mediaPlaying)
   
 
   const [cursorOffset, setCursorOffset] = useState(null)
@@ -469,7 +475,6 @@ export default function Mascot({
   const settingsRef = useRef(settings)
   settingsRef.current = settings
   const lastMeowTimeRef = useRef(0)
-  const meowAudioRef = useRef(null)
   const isReactionActiveRef = useRef(false)
   const reactionTokenRef = useRef(0)
   const reactionTimeoutRef = useRef(null)
@@ -625,8 +630,11 @@ export default function Mascot({
   const lastDragPointerRef = useRef(null)
   const dragExpandingRef = useRef(false)
   const dragEndingRef = useRef(false)
+  const pendingDragReleaseRef = useRef(null)
   const dragPointerIdRef = useRef(null)
   const dragOriginRef = useRef({ x: 0, y: 0 })
+  const fallHandleRef = useRef(null)
+  const lastTypingWakeRollAtRef = useRef(null)
 
   const mediaPlayingRef = useRef(mediaPlaying)
   useEffect(() => {
@@ -697,10 +705,22 @@ export default function Mascot({
   })
   const escalationDecisionRef = useRef(escalationDecision)
   escalationDecisionRef.current = escalationDecision
+  const activeCardTier = resolveActiveCardTier({
+    isReminderActive: isReminder,
+    isBigTreatment,
+    showHunger: hungerState === 'ACTIVE',
+    showThirst: thirstState === 'ACTIVE',
+  })
+  const activeCardTierRef = useRef(activeCardTier)
+  activeCardTierRef.current = activeCardTier
   const escalationFollowBusyRef = useRef(false)
   const lastEscalationCursorXRef = useRef(null)
   const lastEscalationJumpAtRef = useRef(0)
   const lastEscalationSwatAtRef = useRef(0)
+
+  useEffect(() => {
+    onDragFallChange?.({ isDragging: dragging, isDropFalling: falling })
+  }, [dragging, falling, onDragFallChange])
 
   const effectiveIdlePausedRef = useRef(effectiveIdlePaused)
   effectiveIdlePausedRef.current = effectiveIdlePaused
@@ -774,11 +794,16 @@ export default function Mascot({
       }
       isChasingRef.current = false
       chaseFlippedRef.current = null
-      if (fallRafRef.current) {
-        cancelAnimationFrame(fallRafRef.current)
+      if (fallHandleRef.current || fallRafRef.current) {
+        if (fallHandleRef.current) {
+          fallHandleRef.current.cancel({ notifyGate: true })
+          fallHandleRef.current = null
+        } else {
+          cancelAnimationFrame(fallRafRef.current)
+          window.api?.setDropFallState?.(false, { abort: true })
+        }
         fallRafRef.current = null
         setFalling(false)
-        window.api?.setDropFallState?.(false)
       }
       if (draggingRef.current || dragPointerDownRef.current || dragStartedRef.current || isStartingDragRef.current) {
         unbindDragPointerListenersRef.current?.()
@@ -873,8 +898,11 @@ export default function Mascot({
   scheduleStandSafetyNetRef.current = scheduleStandSafetyNet
 
   const cancelActiveLifeChain = useCallback((reason = 'interrupted') => {
-    const isCareInterrupt = reason.startsWith('care_') || reason === 'pointerdown' || reason === 'unmount'
-    const isReactionInterrupt = reason.startsWith('react_') || reason === 'pointerdown' || reason === 'unmount' || reason.startsWith('care_')
+    const isCareInterrupt = reason.startsWith('care_') || reason === 'pointerdown' || reason === 'unmount' || reason === 'paused'
+    const isReactionInterrupt = reason.startsWith('react_') || reason === 'pointerdown' || reason === 'unmount' || reason === 'paused' || reason === 'chat_open' || reason === 'roam_blocked' || reason.startsWith('care_')
+    if (reason === 'paused' || reason === 'chat_open' || reason === 'roam_blocked' || reason === 'pointerdown' || reason === 'unmount') {
+      escalationFollowBusyRef.current = false
+    }
     if (!isChainActiveRef.current && (!isCareActionRef.current || !isCareInterrupt) && (!isReactionActiveRef.current || !isReactionInterrupt)) return
     if (isDebugRef.current) {
       if (isChainActiveRef.current) {
@@ -1274,10 +1302,12 @@ export default function Mascot({
           dragPointerDown: dragPointerDownRef.current,
           falling: fallingRef.current || Boolean(fallRafRef.current),
           walking: Boolean(walkTweenRef.current) || activeCallIdRef.current != null,
+          stayPut: stayPutRef.current,
           isCareAction: isCareActionRef.current,
           isHoveringHead: isHoveringHeadRef.current,
           chatState: chatStateRef.current,
           isReminder: isReminderRef.current,
+          activeCard: activeCardTierRef.current,
           paused: pausedRef.current,
           oneShotPose: oneShotPoseRef.current,
           isReactionActive: isReactionActiveRef.current,
@@ -1424,13 +1454,19 @@ export default function Mascot({
     if (token && chainTokenRef.current !== token) return
     if (gen && gen !== roamGenRef.current) return
     const isEscalationMove = kind === 'escalation'
-    const moveBlockedNow = pausedRef.current || (
-      isEscalationMove
-        ? (isReminderRef.current || pomodoroCelebratingRef.current || chatStateRef.current !== 'idle' || isCareActionRef.current)
-        : roamBlockedRef.current
-    )
+    const movePerm = evaluateMovementPermission({
+      isHidden: pausedRef.current,
+      isDragging: draggingRef.current || dragPointerDownRef.current,
+      isDropFalling: fallingRef.current || Boolean(fallRafRef.current),
+      isStayPut: stayPutRef.current,
+      isAsleep: poseRef.current === 'sleep',
+      chatOpen: chatStateRef.current !== 'idle',
+      activeCard: activeCardTierRef.current,
+      kind: isEscalationMove ? 'escalation' : 'roam',
+    })
+    const moveBlockedNow = !movePerm.allowed || (isEscalationMove ? (pomodoroCelebratingRef.current || isCareActionRef.current) : roamBlockedRef.current)
     if (moveBlockedNow) {
-      onAbort?.('paused')
+      onAbort?.(movePerm.blockReason || 'paused')
       return
     }
     if (stayPutRef.current) {
@@ -2224,11 +2260,15 @@ export default function Mascot({
   performCareActionRef.current = performCareAction
 
   const playMeow = useCallback((reason, isOverride = false) => {
+    const cooldownMs = (reason === 'reminder' || reason === 'hunger' || reason === 'need_escalation') ? 4000 : 12000
     if (!shouldPlayMeow({
       isOverride,
       pose: poseRef.current,
       dragging: draggingRef.current,
       dragPointerDown: dragPointerDownRef.current,
+      falling: fallingRef.current || Boolean(fallRafRef.current),
+      stayPut: stayPutRef.current,
+      chatOpen: chatStateRef.current !== 'idle',
       reason,
       nowMs: Date.now(),
       lastMeowTimeMs: lastMeowTimeRef.current,
@@ -2238,23 +2278,23 @@ export default function Mascot({
       return
     }
 
-    try {
-      if (!meowAudioRef.current) {
-        meowAudioRef.current = new Audio(meowUrl)
-      }
-      const audio = meowAudioRef.current.cloneNode()
-      const vol = typeof settingsRef.current?.soundVolume === 'number' ? settingsRef.current.soundVolume : 70
-      audio.volume = Math.max(0, Math.min(1, vol / 100))
-      const p = audio.play()
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => {})
-      }
+    const played = playSound('meow', {
+      settings: settingsRef.current,
+      paused,
+      isAsleep: poseRef.current === 'sleep',
+      isDragging: draggingRef.current || dragPointerDownRef.current,
+      isDropFalling: fallingRef.current || Boolean(fallRafRef.current),
+      isStayPut: stayPutRef.current,
+      chatOpen: chatStateRef.current !== 'idle',
+      reason,
+      isOverride,
+      cooldownMs,
+    })
+    if (played) {
       lastMeowTimeRef.current = Date.now()
       if (isDebugRef.current) {
         console.log(`[life] meow ${reason}`)
       }
-    } catch (_err) {
-      // silent
     }
   }, [paused])
   playMeowRef.current = playMeow
@@ -2486,26 +2526,6 @@ export default function Mascot({
       prevReminderStateRef.current = reminderState
     }
   }, [reminderState, REMINDER_STATE])
-
-  const prevHungerStateRef = useRef(hungerState)
-  useEffect(() => {
-    if (prevHungerStateRef.current !== hungerState) {
-      if (hungerState === 'ACTIVE') {
-        playMeowRef.current?.('hunger')
-      }
-      prevHungerStateRef.current = hungerState
-    }
-  }, [hungerState])
-
-  const prevThirstStateRef = useRef(thirstState)
-  useEffect(() => {
-    if (prevThirstStateRef.current !== thirstState) {
-      if (thirstState === 'ACTIVE') {
-        playMeowRef.current?.('hunger')
-      }
-      prevThirstStateRef.current = thirstState
-    }
-  }, [thirstState])
 
   const prevNeedLaterSignalsRef = useRef({ hunger: hungerLaterSignal, thirst: thirstLaterSignal })
   useEffect(() => {
@@ -2822,45 +2842,38 @@ export default function Mascot({
         setPose('fall')
         fallVelocityRef.current = 0
         justDroppedRef.current = true
-
-        let lastTime = performance.now()
-        const fallStep = (time) => {
-          if (draggingRef.current || dragPointerDownRef.current || isReminder) {
-            setFalling(false)
-            if (fallRafRef.current) cancelAnimationFrame(fallRafRef.current)
-            fallRafRef.current = null
-            return
-          }
-          let dt = (time - lastTime) / 1000
-          lastTime = time
-          if (dt > 0.1) dt = 0.016
-
-          fallVelocityRef.current += 3000 * dt
-          let newY = posRef.current.y + fallVelocityRef.current * dt
-
-          const { y: currentFloorY } = clampToViewport(posRef.current.x, 999999)
-
-          if (newY >= currentFloorY) {
-            newY = currentFloorY
-            posRef.current = { x: posRef.current.x, y: newY }
-            setY(newY)
+        fallRafRef.current = true
+        fallHandleRef.current = runGravityDropFall({
+          startX: posRef.current.x,
+          startY: posRef.current.y,
+          getFloorY: (cx) => clampToViewport(cx, 999999).y,
+          shouldAbort: () => draggingRef.current || dragPointerDownRef.current || isBigTreatmentRef.current || pausedRef.current,
+          onFrame: (cx, ny) => {
+            posRef.current = { x: cx, y: ny }
+            setY(ny)
+            dragTargetRef.current = { ...posRef.current }
+          },
+          onLand: (cx, ny) => {
+            posRef.current = { x: cx, y: ny }
+            setY(ny)
             dragTargetRef.current = { ...posRef.current }
             setFalling(false)
             poseRef.current = 'idle'
             setPose('idle')
             triggerAccentRef.current('is-squash')
             setRoamEpoch((n) => n + 1)
-            window.api?.persistPosition?.(posRef.current.x, newY)
-            if (fallRafRef.current) cancelAnimationFrame(fallRafRef.current)
             fallRafRef.current = null
-          } else {
-            posRef.current = { x: posRef.current.x, y: newY }
-            setY(newY)
-            dragTargetRef.current = { ...posRef.current }
-            fallRafRef.current = requestAnimationFrame(fallStep)
-          }
-        }
-        fallRafRef.current = requestAnimationFrame(fallStep)
+            fallHandleRef.current = null
+          },
+          onAbort: () => {
+            setFalling(false)
+            fallRafRef.current = null
+            fallHandleRef.current = null
+          },
+          sendMove: (rx, ry, kind) => sendWindowMoveRef.current?.(rx, ry, kind),
+          setDropFallState: (active, opts) => window.api?.setDropFallState?.(active, opts),
+          persistPosition: (px, py) => window.api?.persistPosition?.(px, py),
+        })
       } else if (posRef.current.y > floorY + 5) {
         // Below floor (stale saved position from old geometry) — snap up
         posRef.current = { x: posRef.current.x, y: floorY }
@@ -2875,7 +2888,38 @@ export default function Mascot({
   // ── Typing Activity Listener ──────────────────────────────────────────────
   useEffect(() => {
     const unsub = window.api.on('typing:activity', () => {
-      if (pausedRef.current || draggingRef.current || isReminder || pomodoroCelebrating || escalationDecisionRef.current?.canPester) {
+      const now = Date.now()
+      const isHiddenNow = pausedRef.current
+      const isDraggingNow = draggingRef.current || dragPointerDownRef.current
+      const isFallingNow = fallingRef.current || Boolean(fallRafRef.current)
+      const chatOpenNow = chatStateRef.current !== 'idle'
+      const wakeRoll = resolveTypingWakeRoll({
+        isAsleep: poseRef.current === 'sleep',
+        isWakingUp: wakingUpRef.current,
+        isHidden: isHiddenNow,
+        isDragging: isDraggingNow,
+        isDropFalling: isFallingNow,
+        chatOpen: chatOpenNow,
+        activeCard: activeCardTierRef.current,
+        lastRollAt: lastTypingWakeRollAtRef.current,
+        nowMs: now,
+      })
+      if (wakeRoll.rolled) {
+        lastTypingWakeRollAtRef.current = now
+      }
+      const animPerm = evaluateAnimationPermission({
+        isHidden: isHiddenNow,
+        isDragging: isDraggingNow,
+        isDropFalling: isFallingNow,
+        isStayPut: stayPutRef.current,
+        isAsleep: poseRef.current === 'sleep' || wakingUpRef.current,
+        typingWakeAllowed: wakeRoll.wakeAllowed,
+        chatOpen: chatOpenNow,
+        activeCard: activeCardTierRef.current,
+        escalationCanPester: escalationDecisionRef.current?.canPester,
+        kind: 'reaction_typing',
+      })
+      if (!animPerm.allowed || pomodoroCelebrating || escalationDecisionRef.current?.canPester) {
         return
       }
       
@@ -2884,7 +2928,6 @@ export default function Mascot({
         return
       }
 
-      const now = Date.now()
       // Keep events for 1000ms for rate calculation
       typingEventsRef.current = typingEventsRef.current.filter(t => now - t < 1000)
       typingEventsRef.current.push(now)
@@ -3083,10 +3126,12 @@ export default function Mascot({
     return () => cancelAnimationFrame(rafId)
   }, [])
 
+  const effectiveIsBigTreatment = Boolean(isBigTreatment && !paused && chatState === 'idle')
+
   // ── Save position and handle center-screen treatment transitions ──────────
   useEffect(() => {
-    if (isBigTreatment) {
-      if (reminderState === REMINDER_STATE.ENTRANCE) {
+    if (effectiveIsBigTreatment) {
+      if (reminderState === REMINDER_STATE.ENTRANCE || reminderState === REMINDER_STATE.ACTIVE) {
         if (!savedPosRef.current) {
           savedPosRef.current = { x: posRef.current.x, y: posRef.current.y }
         }
@@ -3099,38 +3144,46 @@ export default function Mascot({
         const waY = geom.workArea.y
         const cX = Math.round(waX + screenW / 2)
         const cY = Math.round(waY + screenH / 2)
-        if (!pausedRef.current && window.api?.setWindowMode) {
+        const movePerm = evaluateMovementPermission({
+          isHidden: pausedRef.current,
+          isDragging: draggingRef.current,
+          isDropFalling: fallingRef.current || Boolean(fallRafRef.current),
+          isStayPut: stayPutRef.current,
+          isAsleep: poseRef.current === 'sleep',
+          chatOpen: chatStateRef.current !== 'idle',
+          activeCard: activeCardTierRef.current,
+          kind: 'big_treatment',
+        })
+        if (movePerm.allowed && window.api?.setWindowMode) {
           console.log(`[move] start source=treatment from=(${Math.round(posRef.current.x)},${Math.round(posRef.current.y)}) to=(${cX},${cY})`)
           window.api.setWindowMode('treatment', cX, cY).then(() => {
             setTreatmentWindowReady(true)
           })
-        } else if (!pausedRef.current) {
+        } else if (movePerm.allowed) {
           setTreatmentWindowReady(true)
         }
       }
     } else {
       setTreatmentWindowReady(false)
-      if (reminderState === REMINDER_STATE.IDLE_COUNTING && savedPosRef.current) {
+      if (!paused && !draggingRef.current && !dragPointerDownRef.current && savedPosRef.current && (!isBigTreatment || reminderState === REMINDER_STATE.IDLE_COUNTING || chatState !== 'idle')) {
         const saved = savedPosRef.current
         savedPosRef.current = null
-        if (!draggingRef.current && !dragPointerDownRef.current && !pausedRef.current) {
-          // Returned from big treatment: resume at saved position
-          console.log(`[move] start source=treatment_restore to=(${Math.round(saved.x)},${Math.round(saved.y)})`)
-          posRef.current = saved
-          setX(saved.x)
-          setY(saved.y)
-          dragTargetRef.current = saved
-          if (window.api?.setWindowMode) {
-            window.api.setWindowMode('mascot', saved.x, saved.y)
-          }
-          postureRef.current = 'sit'
-          lastSeatedTimeRef.current = Date.now()
-          restartIdleVariantTimerRef.current?.('new')
-          lastActivityEndRef.current = Date.now()
+        // Returned from big treatment (or interrupted by lock/fullscreen/chat): resume at saved position
+        console.log(`[move] start source=treatment_restore to=(${Math.round(saved.x)},${Math.round(saved.y)})`)
+        posRef.current = saved
+        setX(saved.x)
+        setY(saved.y)
+        dragTargetRef.current = saved
+        if (window.api?.setWindowMode) {
+          window.api.setWindowMode('mascot', saved.x, saved.y)
         }
+        postureRef.current = 'sit'
+        lastSeatedTimeRef.current = Date.now()
+        restartIdleVariantTimerRef.current?.('new')
+        lastActivityEndRef.current = Date.now()
       }
     }
-  }, [reminderState, isBigTreatment, REMINDER_STATE])
+  }, [reminderState, isBigTreatment, effectiveIsBigTreatment, paused, chatState, REMINDER_STATE])
 
   // ── Roaming loop (idle only) ──────────────────────────────────────────────
   useEffect(() => {
@@ -3795,26 +3848,29 @@ export default function Mascot({
     const absX = Math.abs(offset.x)
     if (absX < 100 || absX > 300 || Math.abs(offset.y) > 300) return
 
-    // Eligible: cat is idle, not dragging, not in reminder/chat/walk, not chasing, not stayPut/paused, cooldown 30s
+    // Eligible: priority gate + cat idle + cooldown 30s
+    const chaseAnimPerm = evaluateAnimationPermission({
+      isHidden: pausedRef.current,
+      isDragging: draggingRef.current || dragPointerDownRef.current,
+      isDropFalling: fallingRef.current || Boolean(fallRafRef.current),
+      isStayPut: stayPutRef.current,
+      isAsleep: poseRef.current === 'sleep',
+      chatOpen: chatStateRef.current !== 'idle',
+      activeCard: activeCardTierRef.current,
+      kind: 'reaction_chase',
+    })
     if (
-      stayPutRef.current ||
-      pausedRef.current ||
+      !chaseAnimPerm.allowed ||
       isChainActiveRef.current ||
       poseRef.current !== 'idle' ||
       oneShotPoseRef.current ||
       walkTweenRef.current ||
       chaseRafRef.current ||
-      draggingRef.current ||
-      dragPointerDownRef.current ||
       isRoamBlocked ||
       isChasingRef.current ||
       Date.now() < calmUntilRef.current ||
       Date.now() - lastChaseTimeRef.current < 30000 ||
       mediaPlayingRef.current ||
-      hungerState === 'ACTIVE' ||
-      thirstState === 'ACTIVE' ||
-      chatState !== 'idle' ||
-      isReminder ||
       isCareActive
     ) {
       return
@@ -3881,7 +3937,20 @@ export default function Mascot({
     // Smoothly move window towards cursor position using rAF tween over ~400ms with ease-out
     chaseStartTimeoutRef.current = setTimeout(() => {
       chaseStartTimeoutRef.current = null
-      if (stayPutRef.current || pausedRef.current || draggingRef.current || dragPointerDownRef.current) {
+      const checkChaseMovePerm = () => {
+        if (dragPointerDownRef.current) return { allowed: false }
+        return evaluateMovementPermission({
+          isHidden: pausedRef.current,
+          isDragging: draggingRef.current,
+          isDropFalling: fallingRef.current || Boolean(fallRafRef.current),
+          isStayPut: stayPutRef.current,
+          isAsleep: poseRef.current === 'sleep',
+          chatOpen: chatStateRef.current !== 'idle',
+          activeCard: activeCardTierRef.current,
+          kind: 'call',
+        })
+      }
+      if (!checkChaseMovePerm().allowed) {
         return
       }
       const startTime = performance.now()
@@ -3899,7 +3968,7 @@ export default function Mascot({
       let chaseIpcCount = 0
 
       const step = (tNow) => {
-        if (draggingRef.current || dragPointerDownRef.current || pausedRef.current || stayPutRef.current) {
+        if (!checkChaseMovePerm().allowed) {
           chaseRafRef.current = null
           return
         }
@@ -3911,7 +3980,7 @@ export default function Mascot({
         posRef.current = { x: currentX, y: posRef.current.y }
         setX(currentX)
         const ipcStart = performance.now()
-        window.api?.moveWindow?.(Math.round(currentX), Math.round(posRef.current.y))
+        sendWindowMoveRef.current?.(Math.round(currentX), Math.round(posRef.current.y), 'call')
         chaseIpcMs += performance.now() - ipcStart
         chaseIpcCount += 1
 
@@ -3938,10 +4007,6 @@ export default function Mascot({
     }, 450)
   }, [
     isRoamBlocked,
-    hungerState,
-    thirstState,
-    chatState,
-    isReminder,
     isCareActive,
     cancelIdleAndOneShot,
     playOneShot,
@@ -3951,32 +4016,35 @@ export default function Mascot({
   // On-demand chase sampling when eyeTracking is OFF
   const activeChaseCheckRef = useRef(false)
   const isChaseEligible = useCallback(() => {
+    const chaseAnimPerm = evaluateAnimationPermission({
+      isHidden: paused,
+      isDragging: draggingRef.current || dragPointerDownRef.current,
+      isDropFalling: fallingRef.current || Boolean(fallRafRef.current),
+      isStayPut: stayPutRef.current,
+      isAsleep: poseRef.current === 'sleep',
+      chatOpen: chatState !== 'idle',
+      activeCard: activeCardTierRef.current,
+      kind: 'reaction_chase',
+    })
     return Boolean(
-      !stayPutRef.current &&
+      chaseAnimPerm.allowed &&
       activeCallIdRef.current == null &&
       walkTweenRef.current?.kind !== 'call' &&
       mouseReaction &&
       !reduceResourceUsage &&
-      !paused &&
       !isChainActiveRef.current &&
       poseRef.current === 'idle' &&
       !oneShotPoseRef.current &&
       !walkTweenRef.current &&
       !chaseRafRef.current &&
-      !draggingRef.current &&
-      !dragPointerDownRef.current &&
       !isRoamBlocked &&
       !isChasingRef.current &&
       Date.now() >= calmUntilRef.current &&
       Date.now() - lastChaseTimeRef.current >= 30000 &&
       !mediaPlayingRef.current &&
-      hungerState !== 'ACTIVE' &&
-      thirstState !== 'ACTIVE' &&
-      chatState === 'idle' &&
-      !isReminder &&
       !isCareActive
     )
-  }, [mouseReaction, reduceResourceUsage, paused, isRoamBlocked, hungerState, thirstState, chatState, isReminder, isCareActive])
+  }, [mouseReaction, reduceResourceUsage, paused, isRoamBlocked, chatState, isCareActive])
 
   const handlePointerNearForChase = useCallback(async () => {
     if (eyeTracking || !mouseReaction || activeChaseCheckRef.current || !isChaseEligible()) return
@@ -4085,13 +4153,33 @@ export default function Mascot({
     }
 
     const unsub = window.api?.on?.('mascot:call', (payload) => {
-      if (pausedRef.current) {
+      if (stayPutRef.current) {
+        console.log('[call] ignored: stay put')
         activeCallIdRef.current = null
         window.api?.notifyCallWalkState?.(null)
         return
       }
-      if (stayPutRef.current) {
-        console.log('[call] ignored: stay put')
+      const callMovePerm = evaluateMovementPermission({
+        isHidden: pausedRef.current,
+        isDragging: draggingRef.current || dragPointerDownRef.current,
+        isDropFalling: fallingRef.current || Boolean(fallRafRef.current),
+        isStayPut: stayPutRef.current,
+        isAsleep: poseRef.current === 'sleep' || wakingUpRef.current,
+        chatOpen: chatStateRef.current !== 'idle',
+        activeCard: activeCardTierRef.current,
+        kind: 'call',
+      })
+      const callAnimPerm = evaluateAnimationPermission({
+        isHidden: pausedRef.current,
+        isDragging: draggingRef.current || dragPointerDownRef.current,
+        isDropFalling: fallingRef.current || Boolean(fallRafRef.current),
+        isStayPut: stayPutRef.current,
+        isAsleep: poseRef.current === 'sleep' || wakingUpRef.current,
+        chatOpen: chatStateRef.current !== 'idle',
+        activeCard: activeCardTierRef.current,
+        kind: 'reaction_call',
+      })
+      if (!callMovePerm.allowed || !callAnimPerm.allowed || isCareActionRef.current || poseRef.current === 'eat' || poseRef.current === 'drink') {
         activeCallIdRef.current = null
         window.api?.notifyCallWalkState?.(null)
         return
@@ -4099,20 +4187,6 @@ export default function Mascot({
       setIsHoveringHead(false)
       moodHandleShortcutCall()
       const callId = payload?.callId ?? null
-      // Ignore if dragging, eating/drinking, or in reminder / chat
-      if (
-        draggingRef.current ||
-        dragPointerDownRef.current ||
-        isCareActionRef.current ||
-        poseRef.current === 'eat' ||
-        poseRef.current === 'drink' ||
-        isReminder ||
-        chatState !== 'idle'
-      ) {
-        activeCallIdRef.current = null
-        window.api?.notifyCallWalkState?.(null)
-        return
-      }
 
       // Preempt any active movement / roam / life chains cleanly
       roamGenRef.current += 1
@@ -4383,6 +4457,7 @@ export default function Mascot({
   }
 
   const applyDragPointer = (event) => {
+    if (dragEndingRef.current || !draggingRef.current) return
     let targetX
     let targetY
 
@@ -4409,6 +4484,37 @@ export default function Mascot({
     setY(next.y)
   }
 
+  const sendWindowMove = useCallback((rx, ry, moveKind = 'window_sync') => {
+    if (!window.api?.moveWindow) return false
+    if (!Number.isFinite(rx) || !Number.isFinite(ry)) return false
+    const movePerm = evaluateMovementPermission({
+      isHidden: pausedRef.current,
+      isDragging: draggingRef.current,
+      isDropFalling: fallingRef.current || Boolean(fallRafRef.current) || moveKind === 'drop_fall',
+      isStayPut: stayPutRef.current,
+      isAsleep: poseRef.current === 'sleep',
+      chatOpen: chatStateRef.current !== 'idle',
+      activeCard: activeCardTierRef.current,
+      kind: moveKind,
+    })
+    if (!movePerm.allowed) return false
+    if (lastSentMoveRef.current.x === rx && lastSentMoveRef.current.y === ry) return false
+    lastSentMoveRef.current = { x: rx, y: ry }
+    if (DEBUG_MOVE_WINDOW) {
+      console.log(`[Renderer] calling moveWindow(${rx}, ${ry}) draggingRef=${draggingRef.current} walkTween=${!!walkTweenRef.current}`)
+    }
+    const ipcStart = performance.now()
+    window.api.moveWindow(rx, ry)
+    const ipcElapsed = performance.now() - ipcStart
+    if (walkTweenRef.current) {
+      walkTweenRef.current.ipcTimeTotalMs = (walkTweenRef.current.ipcTimeTotalMs || 0) + ipcElapsed
+      walkTweenRef.current.ipcCount = (walkTweenRef.current.ipcCount || 0) + 1
+    }
+    return true
+  }, [])
+  const sendWindowMoveRef = useRef(sendWindowMove)
+  sendWindowMoveRef.current = sendWindowMove
+
   const requestMascotWindowMode = async (px, py) => {
     if (isBigTreatmentRef.current) {
       console.log('[Renderer] setWindowMode(mascot) suppressed: big treatment active')
@@ -4416,6 +4522,61 @@ export default function Mascot({
     }
     if (!window.api?.setWindowMode) return { applied: true }
     return await window.api.setWindowMode('mascot', px, py)
+  }
+
+  const beginGravityFallOrIdle = (dropX, dropY, mascotResizeApplied = true) => {
+    const { y: floorY } = clampToViewport(dropX, 999999)
+    const isFalling = dropY < floorY - 5
+
+    if (isFalling) {
+      console.log(`[move] start source=gravity_fall from=(${Math.round(dropX)},${Math.round(dropY)}) to=(${Math.round(dropX)},${Math.round(floorY)})`)
+      setFalling(true)
+      poseRef.current = 'fall'
+      setPose('fall')
+      fallVelocityRef.current = 0
+      justDroppedRef.current = true
+      fallRafRef.current = true
+      fallHandleRef.current = runGravityDropFall({
+        startX: dropX,
+        startY: dropY,
+        getFloorY: (cx) => clampToViewport(cx, 999999).y,
+        shouldAbort: () => draggingRef.current || dragPointerDownRef.current || isBigTreatmentRef.current || pausedRef.current,
+        onFrame: (cx, ny) => {
+          posRef.current = { x: cx, y: ny }
+          setY(ny)
+          dragTargetRef.current = { ...posRef.current }
+        },
+        onLand: (cx, ny) => {
+          posRef.current = { x: cx, y: ny }
+          setY(ny)
+          dragTargetRef.current = { ...posRef.current }
+          setFalling(false)
+          poseRef.current = 'idle'
+          setPose('idle')
+          triggerAccentRef.current('is-squash')
+          setRoamEpoch((n) => n + 1)
+          fallRafRef.current = null
+          fallHandleRef.current = null
+        },
+        onAbort: () => {
+          setFalling(false)
+          fallRafRef.current = null
+          fallHandleRef.current = null
+        },
+        sendMove: (rx, ry, kind) => sendWindowMoveRef.current?.(rx, ry, kind),
+        setDropFallState: (active, opts) => window.api?.setDropFallState?.(active, opts),
+        persistPosition: (px, py) => window.api?.persistPosition?.(px, py),
+      })
+    } else {
+      poseRef.current = 'idle'
+      setPose('idle')
+      triggerAccent('is-squash')
+      if (!isReminderRef.current) {
+        justDroppedRef.current = true
+        console.log(`[Renderer] onDragEnd scheduling roam resume via setRoamEpoch (after await + draggingRef=false mascotApplied=${mascotResizeApplied})`)
+        setRoamEpoch((n) => n + 1)
+      }
+    }
   }
 
   const startDrag = async (event) => {
@@ -4444,6 +4605,7 @@ export default function Mascot({
     wakeCallbacksRef.current = []
     cancelIdleAndOneShot()
     dragEndingRef.current = false
+    pendingDragReleaseRef.current = null
     dragPointerDownRef.current = true
     draggingRef.current = true
     dragExpandingRef.current = true
@@ -4485,7 +4647,7 @@ export default function Mascot({
       clearTimeout(justDroppedTimeoutRef.current)
       justDroppedTimeoutRef.current = null
     }
-    window.api?.setDropFallState?.(false)
+    window.api?.setDropFallState?.(false, { abort: true })
 
     roamGenRef.current += 1
     setWalkMs(0)
@@ -4512,16 +4674,22 @@ export default function Mascot({
     dragExpandingRef.current = false
     isStartingDragRef.current = false
 
-    if (!dragPointerDownRef.current || dragEndingRef.current) {
+    const pendingRelease = pendingDragReleaseRef.current
+    pendingDragReleaseRef.current = null
+
+    if (!dragPointerDownRef.current || pendingRelease || dragEndingRef.current) {
+      if (dragEndingRef.current) return
       console.log('[Renderer] startDrag aborted: pointer released before fullscreen confirmed')
-      if (dragResizeApplied) {
-        await requestMascotWindowMode(posRef.current.x, posRef.current.y)
-      }
       unbindDragPointerListeners()
+      dragPointerIdRef.current = null
+      let mascotApplied = true
+      if (dragResizeApplied && window.api?.setWindowMode && !isBigTreatmentRef.current) {
+        const res = await requestMascotWindowMode(posRef.current.x, posRef.current.y)
+        mascotApplied = res?.applied === true
+      }
       draggingRef.current = false
       setDragging(false)
-      poseRef.current = 'idle'
-      setPose('idle')
+      beginGravityFallOrIdle(posRef.current.x, posRef.current.y, mascotApplied)
       return
     }
 
@@ -4591,8 +4759,10 @@ export default function Mascot({
       onPointerCancel(event)
       return
     }
-    if (dragExpandingRef.current && event?.type === 'pointerup') {
-      console.log('[Renderer] deferring pointerup during drag-start expand')
+    if (dragExpandingRef.current) {
+      console.log(`[Renderer] deferring ${event?.type || 'blur'} during drag-start expand`)
+      pendingDragReleaseRef.current = event || { type: 'pointerrelease' }
+      dragPointerDownRef.current = false
       return
     }
 
@@ -4638,7 +4808,7 @@ export default function Mascot({
       savedPosRef.current = null
     }
     if (window.api?.setWindowMode && !isBigTreatmentRef.current) {
-      lastSentMoveRef.current = { x: finalPos.x, y: finalPos.y }
+      lastSentMoveRef.current = { x: Math.round(finalPos.x), y: Math.round(finalPos.y) }
       const mascotResult = await requestMascotWindowMode(finalPos.x, finalPos.y)
       mascotResizeApplied = mascotResult?.applied === true
       console.log(`[Renderer] onDragEnd setWindowMode(mascot) resolved ${JSON.stringify(mascotResult)}`)
@@ -4651,6 +4821,7 @@ export default function Mascot({
 
     draggingRef.current = false
     setDragging(false)
+    dragEndingRef.current = false
     logCatBoundsVsWindow('onDragEnd after draggingRef=false (React dragging state still true until next paint)')
 
     justDroppedRef.current = true
@@ -4662,73 +4833,7 @@ export default function Mascot({
       justDroppedRef.current = false
     }, 400)
 
-    const { y: floorY } = clampToViewport(finalPos.x, 999999)
-    const isFalling = finalPos.y < floorY - 5
-
-    if (isFalling) {
-      console.log(`[move] start source=gravity_fall from=(${Math.round(posRef.current.x)},${Math.round(posRef.current.y)}) to=(${Math.round(posRef.current.x)},${Math.round(floorY)})`)
-      window.api?.setDropFallState?.(true)
-      setFalling(true)
-      poseRef.current = 'fall'
-      setPose('fall')
-      fallVelocityRef.current = 0
-      justDroppedRef.current = true
-
-      let lastTime = performance.now()
-      const fallStep = (time) => {
-        if (draggingRef.current || dragPointerDownRef.current || isReminder || pausedRef.current) {
-          window.api?.setDropFallState?.(false)
-          setFalling(false)
-          if (fallRafRef.current) cancelAnimationFrame(fallRafRef.current)
-          fallRafRef.current = null
-          return
-        }
-        let dt = (time - lastTime) / 1000
-        lastTime = time
-        if (dt > 0.1) dt = 0.016
-
-        fallVelocityRef.current += 3000 * dt
-        let newY = posRef.current.y + fallVelocityRef.current * dt
-
-        const { y: currentFloorY } = clampToViewport(posRef.current.x, 999999)
-
-        if (newY >= currentFloorY) {
-          newY = currentFloorY
-          const rx = Math.round(posRef.current.x)
-          const ry = Math.round(newY)
-          posRef.current = { x: posRef.current.x, y: newY }
-          setY(newY)
-          dragTargetRef.current = { ...posRef.current }
-          setFalling(false)
-          poseRef.current = 'idle'
-          setPose('idle')
-          triggerAccentRef.current('is-squash')
-          setRoamEpoch((n) => n + 1)
-          // Send final floor move before clearing drop-fall gate so Stay put still blocks post-landing moves.
-          lastSentMoveRef.current = { x: rx, y: ry }
-          window.api?.moveWindow?.(rx, ry)
-          window.api?.setDropFallState?.(false)
-          window.api?.persistPosition?.(posRef.current.x, newY)
-          if (fallRafRef.current) cancelAnimationFrame(fallRafRef.current)
-          fallRafRef.current = null
-        } else {
-          posRef.current = { x: posRef.current.x, y: newY }
-          setY(newY)
-          dragTargetRef.current = { ...posRef.current }
-          fallRafRef.current = requestAnimationFrame(fallStep)
-        }
-      }
-      fallRafRef.current = requestAnimationFrame(fallStep)
-    } else {
-      poseRef.current = 'idle'
-      setPose('idle')
-      triggerAccent('is-squash')
-      if (!isReminder) {
-        justDroppedRef.current = true
-        console.log(`[Renderer] onDragEnd scheduling roam resume via setRoamEpoch (after await + draggingRef=false mascotApplied=${mascotResizeApplied})`)
-        setRoamEpoch((n) => n + 1)
-      }
-    }
+    beginGravityFallOrIdle(finalPos.x, finalPos.y, mascotResizeApplied)
   }
 
   const handleButtonRelease = (b, event) => {
@@ -4835,9 +4940,11 @@ export default function Mascot({
   }
 
   const onDocPointerMove = (event) => {
-    for (const b of [0, 1, 2]) {
-      if (buttonPointersRef.current[b] && (event.buttons & BUTTON_MASK[b]) === 0) {
-        handleButtonRelease(b, event)
+    if (!dragExpandingRef.current) {
+      for (const b of [0, 1, 2]) {
+        if (buttonPointersRef.current[b] && (event.buttons & BUTTON_MASK[b]) === 0) {
+          handleButtonRelease(b, event)
+        }
       }
     }
 
@@ -4878,6 +4985,10 @@ export default function Mascot({
   }
 
   const onWindowBlur = () => {
+    if (dragExpandingRef.current) {
+      console.log('[Renderer] ignoring transient blur during drag-start expand')
+      return
+    }
     if (dragStartedRef.current || draggingRef.current) {
       onDragEnd(null)
       dragStartedRef.current = false
@@ -4911,8 +5022,14 @@ export default function Mascot({
       event.preventDefault()
     }
 
-    if (fallRafRef.current) {
-      cancelAnimationFrame(fallRafRef.current)
+    if (fallHandleRef.current || fallRafRef.current) {
+      if (fallHandleRef.current) {
+        fallHandleRef.current.cancel({ notifyGate: true })
+        fallHandleRef.current = null
+      } else {
+        cancelAnimationFrame(fallRafRef.current)
+        window.api?.setDropFallState?.(false, { abort: true })
+      }
       fallRafRef.current = null
       setFalling(false)
     }
@@ -5196,8 +5313,14 @@ export default function Mascot({
         cancelAnimationFrame(chaseRafRef.current)
         chaseRafRef.current = null
       }
-      if (fallRafRef.current) {
-        cancelAnimationFrame(fallRafRef.current)
+      if (fallHandleRef.current || fallRafRef.current) {
+        if (fallHandleRef.current) {
+          fallHandleRef.current.cancel({ notifyGate: true })
+          fallHandleRef.current = null
+        } else {
+          cancelAnimationFrame(fallRafRef.current)
+          window.api?.setDropFallState?.(false, { abort: true })
+        }
         fallRafRef.current = null
       }
       if (chatDoneTimerRef.current) {
@@ -5604,8 +5727,7 @@ export default function Mascot({
           eyeShiftBytes = stats.eyeShiftCanvasBytes || 0
         }
 
-        let audioCount = domAudios.length
-        if (meowAudioRef.current) audioCount++
+        const audioCount = domAudios.length
 
         const totalDecodedBytes = imgBytes + canvasBytes + spriteCacheBytes
 
@@ -5742,10 +5864,26 @@ export default function Mascot({
     }
   }, [])
 
+  const mediaListeningAllowed = Boolean(
+    mediaPlaying &&
+    !pomodoroCelebrating &&
+    evaluateAnimationPermission({
+      isHidden: paused,
+      isDragging: dragging,
+      isDropFalling: falling,
+      isStayPut: stayPut,
+      isAsleep: displayPose === 'sleep',
+      chatOpen: chatState !== 'idle',
+      activeCard: activeCardTier,
+      kind: 'reaction_media',
+    }).allowed
+  )
+  const effectiveHeadphones = headphonesOverride !== null ? headphonesOverride : mediaListeningAllowed
+
   let stateClass = 'is-idle'
   if (moving) stateClass = 'is-walking'
   if (displayPose === 'sleep') stateClass = 'is-sleep'
-  if (mediaPlaying && !isReminder && !dragging && !pomodoroCelebrating) stateClass = 'is-listening'
+  if (mediaListeningAllowed) stateClass = 'is-listening'
 
   // Map state machine to sprite animations
   let animationName = 'idle'
@@ -5859,13 +5997,20 @@ export default function Mascot({
   const isEyeTrackingEligible = Boolean(
     !reduceResourceUsage &&
     eyeTracking &&
-    !paused &&
     (animationName === 'idle' || animationName === 'idle-old') &&
-    !dragging &&
-    !falling &&
     !pomodoroCelebrating &&
     !isChainActiveRef.current &&
-    !(isReminder && reminderCatAnimation !== false)
+    !(isReminder && reminderCatAnimation !== false) &&
+    evaluateAnimationPermission({
+      isHidden: paused,
+      isDragging: dragging,
+      isDropFalling: falling,
+      isStayPut: stayPut,
+      isAsleep: displayPose === 'sleep',
+      chatOpen: chatState !== 'idle',
+      activeCard: activeCardTier,
+      kind: 'reaction_eye',
+    }).allowed
   )
 
   useEffect(() => {
@@ -5903,7 +6048,7 @@ export default function Mascot({
   let targetX = x
   let targetY = y
 
-  if (isBigTreatment) {
+  if (effectiveIsBigTreatment) {
     if (reminderState === REMINDER_STATE.ENTRANCE || reminderState === REMINDER_STATE.ACTIVE) {
       targetX = centerX
       targetY = centerY
@@ -5914,13 +6059,13 @@ export default function Mascot({
   }
 
   const isScaleBig =
-    isBigTreatment && treatmentWindowReady &&
+    effectiveIsBigTreatment && treatmentWindowReady &&
     (reminderState === REMINDER_STATE.ENTRANCE || reminderState === REMINDER_STATE.ACTIVE)
-  const isNormalJump = !isBigTreatment && displayPose === 'jump'
+  const isNormalJump = !effectiveIsBigTreatment && displayPose === 'jump'
   const spriteScale = isScaleBig ? 2 : isNormalJump ? 0.75 : 1
 
   let spriteTransition = 'none'
-  if (isBigTreatment) {
+  if (effectiveIsBigTreatment) {
     if (reminderState === REMINDER_STATE.ENTRANCE) {
       spriteTransition = 'transform 0.8s cubic-bezier(0.34, 1.2, 0.64, 1)'
     } else if (reminderState === REMINDER_STATE.EXIT) {
@@ -5938,30 +6083,11 @@ export default function Mascot({
   // During drag the window is fullscreen and the cat is positioned via CSS
   // transform, so we skip Hyprland window movement.
   useEffect(() => {
-    if (window.api?.moveWindow && !draggingRef.current && !pausedRef.current) {
-      const rx = Math.round(targetX)
-      const ry = Math.round(targetY)
-      if (!Number.isFinite(rx) || !Number.isFinite(ry)) {
-        return
-      }
-      // Prevent stale/redundant moveWindow IPCs if we already sent this position
-      // (e.g. via setWindowMode('mascot', x, y) on drag release)
-      if (lastSentMoveRef.current.x === rx && lastSentMoveRef.current.y === ry) {
-        return
-      }
-      lastSentMoveRef.current = { x: rx, y: ry }
-      if (DEBUG_MOVE_WINDOW) {
-        console.log(`[Renderer] calling moveWindow(${rx}, ${ry}) draggingRef=${draggingRef.current} walkTween=${!!walkTweenRef.current}`)
-      }
-      const ipcStart = performance.now()
-      window.api.moveWindow(rx, ry)
-      const ipcElapsed = performance.now() - ipcStart
-      if (walkTweenRef.current) {
-        walkTweenRef.current.ipcTimeTotalMs = (walkTweenRef.current.ipcTimeTotalMs || 0) + ipcElapsed
-        walkTweenRef.current.ipcCount = (walkTweenRef.current.ipcCount || 0) + 1
-      }
-    }
-  }, [targetX, targetY])
+    const rx = Math.round(targetX)
+    const ry = Math.round(targetY)
+    const moveKind = (fallingRef.current || fallRafRef.current) ? 'drop_fall' : 'window_sync'
+    sendWindowMove(rx, ry, moveKind)
+  }, [targetX, targetY, sendWindowMove])
 
   const isOverlayShowing = Boolean(
     chatState !== 'idle' ||
@@ -6052,14 +6178,14 @@ export default function Mascot({
         ref={spriteWrapRef}
         className={[
           'mascot-sprite-wrap',
-          isReminder && !isBigTreatment ? 'is-alert' : '',
+          isReminder && !effectiveIsBigTreatment ? 'is-alert' : '',
           spriteAccent || '',
         ].filter(Boolean).join(' ')}
         style={{
           transform: `scale(${spriteScale})`,
           transition: spriteTransition,
           position: 'relative', // Added to position the hitbox correctly
-          ...(isBigTreatment || isNormalJump ? { transformOrigin: 'center bottom' } : {})
+          ...(effectiveIsBigTreatment || isNormalJump ? { transformOrigin: 'center bottom' } : {})
         }}
       >
         {/* Hover hit-box over the cat's head for petting */}
@@ -6085,7 +6211,7 @@ export default function Mascot({
           <SpriteAnimator
             animation={animationName}
             flipped={flipped}
-            loop={isBigTreatment || (!ONE_SHOT_ANIMATIONS.has(animationName) && animsManifest?.animations?.[animationName]?.mode !== 'once')}
+            loop={effectiveIsBigTreatment || (!ONE_SHOT_ANIMATIONS.has(animationName) && animsManifest?.animations?.[animationName]?.mode !== 'once')}
             useHeadphones={effectiveHeadphones}
             isDebug={isDebug}
             onAnimationEnd={handleAnimationEnd}

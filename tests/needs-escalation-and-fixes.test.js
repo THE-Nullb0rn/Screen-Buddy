@@ -7,6 +7,7 @@ const { pathToFileURL } = require('node:url')
 
 const {
   evaluateStayPutMoveGate,
+  createDropFallQueueManager,
   isFastTimingsEnv,
 } = require('../src/main/appLifecycleHelpers')
 
@@ -70,6 +71,73 @@ test('F1 evaluateStayPutMoveGate allows only user drag drop-fall moves until lan
     evaluateStayPutMoveGate({ isStayPut: true, isDropFall: true, moveX: 500, moveY: 520, lastDrop: baseDrop, nowMs: 30000 }),
     { allowed: false, reason: 'stay_put' }
   )
+})
+
+test('Phase 0 createDropFallQueueManager flushes queued floor landing move after setDropFallState(false)', () => {
+  const q = createDropFallQueueManager()
+  const cx = 80
+  const cy = 30
+
+  // 1. User drops cat under Stay put at clamped edge-safe center (500, 311)
+  q.recordUserDrop(500, 311, 1000)
+  q.setDropFallState(true)
+
+  // 2. Mid-air frame (winY=883 -> catCenterY=913) begins flushing while async hyprctl is in-flight
+  const midGate = q.acceptIncomingMove({ isStayPut: true, moveX: 500, moveY: 913, nowMs: 1100 })
+  assert.equal(midGate.allowed, true)
+  q.enqueueMove(420, 883, midGate.dropFallApproved)
+  const midFlush = q.beginFlush({
+    isStayPut: true,
+    catCenterOffsetX: cx,
+    catCenterOffsetY: cy,
+    nowMs: 1100,
+  })
+  assert.deepEqual(midFlush, { action: 'flush', x: 420, y: 883, dropFallApproved: true })
+
+  // 3. Before mid-air hyprctl finishes, landing frame (winY=941 -> catCenterY=971) queues and setDropFallState(false) arrives
+  const landGate = q.acceptIncomingMove({ isStayPut: true, moveX: 500, moveY: 971, nowMs: 1110 })
+  assert.equal(landGate.allowed, true)
+  q.enqueueMove(420, 941, landGate.dropFallApproved)
+  q.setDropFallState(false)
+
+  // Even if a post-landing rogue roam move arrives while queue drains, it is rejected WITHOUT clobbering the queued landing move
+  const rogueGate = q.acceptIncomingMove({ isStayPut: true, moveX: 650, moveY: 971, nowMs: 1112 })
+  assert.deepEqual(rogueGate, { allowed: false, reason: 'stay_put', dropFallApproved: false })
+
+  // 4. Mid-air hyprctl finishes -> queued floor landing move (y=941) MUST flush rather than be discarded
+  const drainInfo = q.endFlush()
+  assert.equal(drainInfo.hasPending, true)
+  const landFlush = q.beginFlush({
+    isStayPut: true,
+    catCenterOffsetX: cx,
+    catCenterOffsetY: cy,
+    nowMs: 1125,
+  })
+  assert.deepEqual(landFlush, { action: 'flush', x: 420, y: 941, dropFallApproved: true })
+  assert.equal(q.endFlush().hasPending, false)
+
+  // 5. After landing move completes, Stay put gate is strictly closed
+  assert.deepEqual(
+    q.acceptIncomingMove({ isStayPut: true, moveX: 500, moveY: 971, nowMs: 1130 }),
+    { allowed: false, reason: 'stay_put', dropFallApproved: false }
+  )
+
+  // 6. Abort paths (abort: true, drag restart, or parked/hidden) discard pending fall immediately
+  q.recordUserDrop(80, 200, 2000)
+  q.setDropFallState(true)
+  const fallMove = q.acceptIncomingMove({ isStayPut: true, moveX: 80, moveY: 600, nowMs: 2050 })
+  q.enqueueMove(0, 570, fallMove.dropFallApproved)
+  q.setDropFallState(false, { abort: true })
+  assert.deepEqual(
+    q.beginFlush({ isStayPut: true, catCenterOffsetX: cx, catCenterOffsetY: cy, nowMs: 2060 }),
+    { action: 'noop' }
+  )
+
+  // Edge drop near right edge: clamped center (1840, 200) -> window x=1760
+  q.recordUserDrop(1840, 200, 3000)
+  q.setDropFallState(true)
+  const edgeGate = q.acceptIncomingMove({ isStayPut: true, moveX: 1840, moveY: 971, nowMs: 3100 })
+  assert.equal(edgeGate.allowed, true)
 })
 
 test('isFastTimingsEnv only activates in unpackaged runs when SCREEN_BUDDY_FAST_TIMINGS=1', () => {

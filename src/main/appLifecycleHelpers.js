@@ -193,6 +193,7 @@ function evaluateStayPutMoveGate({
   hidden = false,
   isStayPut = false,
   isDropFall = false,
+  hasApprovedDropMove = false,
   moveX = 0,
   moveY = 0,
   lastDrop = null,
@@ -205,7 +206,7 @@ function evaluateStayPutMoveGate({
     return { allowed: true, reason: null }
   }
   if (
-    isDropFall &&
+    (isDropFall || hasApprovedDropMove) &&
     lastDrop &&
     Number.isFinite(lastDrop.catX) &&
     Number.isFinite(lastDrop.catY) &&
@@ -218,6 +219,137 @@ function evaluateStayPutMoveGate({
     return { allowed: true, reason: 'drop_fall' }
   }
   return { allowed: false, reason: 'stay_put' }
+}
+
+/**
+ * Deterministic pending-move & Stay put drop-fall gate coordinator.
+ * Ensures an approved landing move queued while an earlier move is in-flight
+ * is flushed before closing the drop-fall gate, without timeout guessing.
+ */
+function createDropFallQueueManager() {
+  let isDropFallActive = false
+  let lastUserDragDrop = null
+  let pendingMove = null
+  let moveInFlight = false
+
+  return {
+    recordUserDrop(catX, catY, nowMs = Date.now()) {
+      if (Number.isFinite(catX) && Number.isFinite(catY)) {
+        lastUserDragDrop = { catX: Math.round(catX), catY: Math.round(catY), at: nowMs }
+      }
+    },
+    onDragStartMode() {
+      isDropFallActive = false
+      lastUserDragDrop = null
+      pendingMove = null
+    },
+    setDropFallState(active, { abort = false } = {}) {
+      isDropFallActive = Boolean(active)
+      if (isDropFallActive) return
+      if (abort) {
+        pendingMove = null
+        lastUserDragDrop = null
+        return
+      }
+      if (!pendingMove?.dropFallApproved && !moveInFlight) {
+        lastUserDragDrop = null
+      }
+    },
+    clearPending() {
+      pendingMove = null
+      if (!isDropFallActive && !moveInFlight) {
+        lastUserDragDrop = null
+      }
+    },
+    clearPendingOnly() {
+      pendingMove = null
+    },
+    acceptIncomingMove({ isParked = false, hidden = false, isStayPut = false, moveX, moveY, nowMs = Date.now() }) {
+      const gate = evaluateStayPutMoveGate({
+        isParked,
+        hidden,
+        isStayPut,
+        isDropFall: isDropFallActive,
+        moveX,
+        moveY,
+        lastDrop: lastUserDragDrop,
+        nowMs,
+      })
+      if (!gate.allowed) {
+        if (gate.reason === 'parked') {
+          pendingMove = null
+          isDropFallActive = false
+          lastUserDragDrop = null
+        } else if (!pendingMove?.dropFallApproved) {
+          pendingMove = null
+        }
+        return { allowed: false, reason: gate.reason, dropFallApproved: false }
+      }
+      return { allowed: true, reason: gate.reason, dropFallApproved: gate.reason === 'drop_fall' }
+    },
+    enqueueMove(x, y, dropFallApproved = false) {
+      pendingMove = { x, y, dropFallApproved: Boolean(dropFallApproved) }
+    },
+    beginFlush({
+      isShuttingDown = false,
+      isParked = false,
+      hidden = false,
+      isStayPut = false,
+      catCenterOffsetX = 0,
+      catCenterOffsetY = 0,
+      nowMs = Date.now(),
+    }) {
+      if (isShuttingDown || !pendingMove) {
+        if (isShuttingDown) {
+          pendingMove = null
+          isDropFallActive = false
+          lastUserDragDrop = null
+        }
+        return { action: 'noop' }
+      }
+      const gate = evaluateStayPutMoveGate({
+        isParked,
+        hidden,
+        isStayPut,
+        isDropFall: isDropFallActive,
+        hasApprovedDropMove: Boolean(pendingMove.dropFallApproved),
+        moveX: pendingMove.x + catCenterOffsetX,
+        moveY: pendingMove.y + catCenterOffsetY,
+        lastDrop: lastUserDragDrop,
+        nowMs,
+      })
+      if (!gate.allowed) {
+        pendingMove = null
+        if (gate.reason === 'parked') {
+          isDropFallActive = false
+          lastUserDragDrop = null
+        }
+        return { action: 'blocked', reason: gate.reason }
+      }
+      if (moveInFlight) {
+        return { action: 'wait' }
+      }
+      const next = pendingMove
+      pendingMove = null
+      moveInFlight = true
+      return { action: 'flush', x: next.x, y: next.y, dropFallApproved: next.dropFallApproved }
+    },
+    endFlush() {
+      moveInFlight = false
+      if (!isDropFallActive && !pendingMove) {
+        lastUserDragDrop = null
+      }
+      return { hasPending: Boolean(pendingMove) }
+    },
+    getDebugState() {
+      return {
+        isDropFallActive,
+        lastUserDragDrop,
+        pendingMove,
+        moveInFlight,
+      }
+    },
+  }
 }
 
 /**
@@ -240,5 +372,6 @@ module.exports = {
   isClientOffscreen,
   shouldBlockWindowMoveWhileParked,
   evaluateStayPutMoveGate,
+  createDropFallQueueManager,
   isFastTimingsEnv,
 }
