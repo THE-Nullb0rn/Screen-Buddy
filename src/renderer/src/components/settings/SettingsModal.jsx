@@ -163,11 +163,19 @@ export default function SettingsModal({ settings: initialSettings, onClose }) {
     async (patch) => {
       try {
         setSaveError(null)
-        setSettings((prev) => ({
-          ...prev,
-          ...patch,
-          ...(patch.reminders ? { reminders: { ...prev.reminders, ...patch.reminders } } : {}),
-        }))
+        setSettings((prev) => {
+          const { geminiApiKey: patchKey, ...safePatch } = patch || {}
+          const next = {
+            ...prev,
+            ...safePatch,
+            ...(safePatch.reminders ? { reminders: { ...prev.reminders, ...safePatch.reminders } } : {}),
+          }
+          delete next.geminiApiKey
+          if (patch && Object.prototype.hasOwnProperty.call(patch, 'geminiApiKey')) {
+            next.hasGeminiKey = Boolean(typeof patchKey === 'string' && patchKey.trim())
+          }
+          return next
+        })
 
         const updated = await window.api.setSettings(patch)
         setSettings(updated)

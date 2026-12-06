@@ -562,6 +562,22 @@ function saveSettings(settings) {
 }
 
 /**
+ * Return a copy of the settings object safe to send to any renderer process.
+ * Strips the raw Gemini API key and exposes only a boolean `hasGeminiKey`.
+ *
+ * @param {object} s
+ * @returns {object}
+ */
+function safeSettingsForRenderer(s) {
+  if (!s || typeof s !== 'object') return s
+  const { geminiApiKey, ...safe } = s
+  return {
+    ...safe,
+    hasGeminiKey: Boolean(typeof geminiApiKey === 'string' && geminiApiKey.trim()),
+  }
+}
+
+/**
  * Return the absolute path to the settings file (for display in the UI).
  *
  * @returns {string}
@@ -1079,6 +1095,7 @@ module.exports = {
   DEFAULT_SETTINGS,
   loadSettings,
   saveSettings,
+  safeSettingsForRenderer,
   getSettingsPath,
   validateSettingsUpdate,
   getEffectiveNotificationMode,

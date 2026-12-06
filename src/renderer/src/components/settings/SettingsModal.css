@@ -1383,16 +1383,6 @@
   box-sizing: border-box;
 }
 
-.sb-reminder-note {
-  font-size: 12px;
-  color: var(--accent);
-  background-color: var(--accent-soft);
-  border: 1px solid rgba(246, 185, 59, 0.25);
-  border-radius: 6px;
-  padding: 7px 11px;
-  margin-bottom: 4px;
-}
-
 .sb-form-group {
   display: flex;
   flex-direction: column;
@@ -1403,31 +1393,6 @@
   font-size: 12px;
   font-weight: 500;
   color: var(--text-muted);
-}
-
-.sb-form-row-2col {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 12px;
-}
-
-.sb-time-input {
-  color-scheme: dark;
-  background-color: var(--input-bg);
-  border: 1px solid var(--card-border);
-  border-radius: 8px;
-  color: var(--text);
-  padding: 6px 10px;
-  font-family: inherit;
-  font-size: 13px;
-  outline: none;
-  width: 100%;
-  box-sizing: border-box;
-  transition: border-color 130ms ease;
-}
-
-.sb-time-input:focus {
-  border-color: var(--accent);
 }
 
 .sb-edit-actions {

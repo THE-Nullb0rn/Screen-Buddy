@@ -61,7 +61,7 @@ if (customUserData) {
 const execFileAsync = util.promisify(execFileCallback)
 
 
-const { DEFAULT_SETTINGS, loadSettings, saveSettings, getSettingsPath, validateSettingsUpdate } = require('./settings')
+const { DEFAULT_SETTINGS, loadSettings, saveSettings, safeSettingsForRenderer, getSettingsPath, validateSettingsUpdate } = require('./settings')
 const {
   setAutostart,
   removeAutostart,
@@ -487,14 +487,15 @@ const BUBBLE_SIZE_POLL_INTERVAL_MS = 20
 
 // ─── Safe settings broadcast ──────────────────────────────────────────────────
 /**
- * Return a copy of the settings object with the Gemini API key removed.
- * MUST be used for all broadcasts to renderer windows — the key must never
- * reach any renderer process.
+ * Broadcast sanitized settings (without geminiApiKey) to all live windows.
  */
-function safeSettingsForRenderer(s) {
-  if (!s) return s
-  // eslint-disable-next-line no-unused-vars
-  const { geminiApiKey, ...safe } = s
+function broadcastSafeSettings(s) {
+  const safe = safeSettingsForRenderer(s)
+  for (const win of [mainWindow, settingsWindow, bubbleWindow]) {
+    if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send('settings:updated', safe)
+    }
+  }
   return safe
 }
 
@@ -621,12 +622,7 @@ app.whenReady().then(async () => {
       if (isShuttingDown || !settings) return
       settings = { ...settings, lastUpdateCheck: ts }
       saveSettings(settings)
-      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
-        mainWindow.webContents.send('settings:updated', settings)
-      }
-      if (settingsWindow && !settingsWindow.isDestroyed() && !settingsWindow.webContents.isDestroyed()) {
-        settingsWindow.webContents.send('settings:updated', settings)
-      }
+      broadcastSafeSettings(settings)
     },
     onBeforeInstallQuit: () => {
       releaseSingleInstanceLock()
@@ -3742,9 +3738,9 @@ function sendDisplayGeometryToRenderer() {
 function registerIpcHandlers() {
   // ── Settings ──────────────────────────────────────────────────────────────
 
-  /** Return the current settings object to the renderer */
+  /** Return the sanitized settings object to the renderer */
   ipcMain.handle('settings:get', () => {
-    return settings
+    return safeSettingsForRenderer(settings)
   })
 
   function applySettingsPipeline(nextSettings) {
@@ -3817,8 +3813,7 @@ function registerIpcHandlers() {
     delete settings.paused
     delete settings.stayPut
 
-    mainWindow?.webContents.send('settings:updated', settings)
-    settingsWindow?.webContents.send('settings:updated', settings)
+    const safe = broadcastSafeSettings(settings)
 
     notificationsManager?.applySettings()
 
@@ -3830,7 +3825,7 @@ function registerIpcHandlers() {
     }
 
     console.log('[main] Settings applied:', changedKeys.length ? changedKeys.join(', ') : '(none)')
-    return settings
+    return safe
   }
 
   /**

@@ -33,9 +33,6 @@ const stripUrlCache = new Map() // animName -> Promise<string>
 const pinnedUrls = new Set()
 const activeUrls = new Set()
 
-export const CORE_ANIMATIONS = ['idle', 'walk', 'purr', 'drag', 'fall', 'sleep', 'wakeup', 'standidle', 'standup', 'sitdown']
-export const CORE_HEADPHONE_ANIMATIONS = ['idle', 'idle-old', 'walk', 'run', 'purr', 'drag', 'standidle', 'standup', 'sitdown', 'typing', 'typingfast']
-
 let preloadedOnce = false
 export function preloadCommonAnimations() {
   if (preloadedOnce) return

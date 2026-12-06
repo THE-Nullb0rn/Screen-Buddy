@@ -31,21 +31,18 @@
 }
 
 /* ── Disable entrance/exit card animations when notificationAnimations is false ── */
-.sb-no-animations .sb-bubble-card,
 .sb-no-animations .mascot-reminder-card,
 .sb-no-animations .mascot-now-playing,
 .sb-no-animations .mascot-chat-input-wrap,
 .sb-no-animations .mascot-chat-bubble,
 .sb-no-animations .mascot-hunger-card,
 .sb-no-animations .mascot-timer-badge,
-.sb-no-animations .sb-notification-bubble,
 .sb-no-animations .sb-card-exit {
   animation: none !important;
   transition: none !important;
 }
 
 /* ── Common Card Base ────────────────────────────────────────────── */
-.sb-bubble-card,
 .mascot-reminder-card,
 .mascot-now-playing,
 .mascot-chat-input-wrap,

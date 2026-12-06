@@ -155,7 +155,6 @@ contextBridge.exposeInMainWorld('api', {
       'tray:test-reminder',
       'reminder:trigger',
       'settings:updated',
-      'tray:pause-state',
       'fullscreen:pause-state',
       'stay-put:changed',
       'stay-put:bubble',

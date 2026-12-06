@@ -205,21 +205,6 @@ function removeAutostart() {
 }
 
 /**
- * Check whether autostart is currently enabled.
- *
- * @returns {boolean}
- */
-function isAutostartEnabled() {
-  if (process.platform === 'win32') {
-    if (!isAppPackaged()) return false
-    return Boolean(app && typeof app.getLoginItemSettings === 'function' ? app.getLoginItemSettings({ args: ['--autostart'] })?.openAtLogin : false)
-  }
-  if (process.platform !== 'linux') return false
-  if (!isAppPackaged()) return false
-  return fs.existsSync(getDesktopFile())
-}
-
-/**
  * Self-heal Linux AppImage autostart .desktop entry if Exec differs from process.env.APPIMAGE.
  * Linux AppImage only. Never creates entry if it does not already exist.
  *
@@ -286,7 +271,6 @@ function repairAutostartExecIfNeeded(newAppImagePathOrOpts, maybeAutostart) {
 module.exports = {
   setAutostart,
   removeAutostart,
-  isAutostartEnabled,
   getAutostartStatus,
   repairAutostartExecIfNeeded,
   _setTestOverrides,

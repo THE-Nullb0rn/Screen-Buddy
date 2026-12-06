@@ -43,7 +43,8 @@ export default function ChatTab({ settings, saveSettingsPatch }) {
   const [customModelInput, setCustomModelInput] = useState(
     isCustomModel ? currentSavedModel : ''
   )
-  const [apiKeyInput, setApiKeyInput] = useState(settings.geminiApiKey || '')
+  const hasGeminiKey = Boolean(settings.hasGeminiKey)
+  const [apiKeyInput, setApiKeyInput] = useState('')
   const [showApiKey, setShowApiKey] = useState(false)
   const [isTesting, setIsTesting] = useState(false)
   const [testResult, setTestResult] = useState(null) // null | { ok: boolean, error?: string }
@@ -83,15 +84,18 @@ export default function ChatTab({ settings, saveSettingsPatch }) {
     }
   }
 
-  useEffect(() => {
-    setApiKeyInput(settings.geminiApiKey || '')
-  }, [settings.geminiApiKey])
-
-  const handleApiKeySave = () => {
+  const handleApiKeySave = async () => {
     const trimmed = apiKeyInput.trim()
-    if (trimmed !== (settings.geminiApiKey || '')) {
-      saveSettingsPatch({ geminiApiKey: trimmed })
-    }
+    if (!trimmed) return
+    await saveSettingsPatch({ geminiApiKey: trimmed })
+    setApiKeyInput('')
+    setTestResult(null)
+  }
+
+  const handleClearApiKey = async () => {
+    await saveSettingsPatch({ geminiApiKey: '' })
+    setApiKeyInput('')
+    setTestResult(null)
   }
 
   const handleTestConnection = async () => {
@@ -99,6 +103,9 @@ export default function ChatTab({ settings, saveSettingsPatch }) {
     setIsTesting(true)
     setTestResult(null)
     try {
+      if (apiKeyInput.trim()) {
+        await handleApiKeySave()
+      }
       const res = await window.api.testChatConnection()
       setTestResult(res)
     } catch (err) {
@@ -119,7 +126,7 @@ export default function ChatTab({ settings, saveSettingsPatch }) {
       providerStatusText = 'Connection failed'
       providerStatusVariant = 'danger'
     }
-  } else if (settings.geminiApiKey && settings.geminiApiKey.trim()) {
+  } else if (hasGeminiKey) {
     providerStatusText = 'Key saved'
     providerStatusVariant = 'accent'
   }
@@ -254,7 +261,7 @@ export default function ChatTab({ settings, saveSettingsPatch }) {
               onKeyDown={(e) => {
                 if (e.key === 'Enter') e.currentTarget.blur()
               }}
-              placeholder="Paste Gemini API key"
+              placeholder={hasGeminiKey ? 'API key saved (paste new key to replace)' : 'Paste Gemini API key'}
               maxLength={300}
               autoComplete="off"
               spellCheck="false"
@@ -277,7 +284,7 @@ export default function ChatTab({ settings, saveSettingsPatch }) {
           <Button
             variant="primary"
             onClick={handleTestConnection}
-            disabled={isTesting || !apiKeyInput.trim()}
+            disabled={isTesting || (!apiKeyInput.trim() && !hasGeminiKey)}
           >
             {isTesting ? (
               <>
@@ -288,6 +295,15 @@ export default function ChatTab({ settings, saveSettingsPatch }) {
               'Test connection'
             )}
           </Button>
+          {hasGeminiKey && (
+            <Button
+              variant="secondary"
+              onClick={handleClearApiKey}
+              disabled={isTesting}
+            >
+              Clear key
+            </Button>
+          )}
         </div>
 
         {testResult && (

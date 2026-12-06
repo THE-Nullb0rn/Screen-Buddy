@@ -522,15 +522,10 @@ function stop() {
   capCallback = null
 }
 
-function getHelperPid() {
-  return childProc ? childProc.pid : null
-}
-
 module.exports = {
   start,
   stop,
   setLimitBackgroundCpu,
   getMediaStatus,
   getCapabilities,
-  getHelperPid,
 }

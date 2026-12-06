@@ -75,18 +75,6 @@
   100% { transform: scale(1, 1); }
 }
 
-/* ── Idle blink / tail-flick stand-in ───────────────────────────── */
-.mascot-sprite-wrap.is-blink {
-  animation: mascot-blink 0.12s ease-in-out both;
-  will-change: transform;
-}
-
-@keyframes mascot-blink {
-  0%   { transform: scaleY(1); }
-  40%  { transform: scaleY(0.82); }
-  100% { transform: scaleY(1); }
-}
-
 @keyframes mascot-alert-pop {
   from { transform: scale(0.92); }
   to { transform: scale(1); }
