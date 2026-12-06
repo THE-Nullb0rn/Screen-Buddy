@@ -94,7 +94,7 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
   ]
 
   return (
-    <MasonryGrid>
+    <MasonryGrid maxColumns={2}>
       <Card
         title="Activity Reactions"
         subtitle="Choose what wakes up Screen Buddy and how it reacts."
@@ -232,75 +232,6 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
             options={moodIndicatorOptions}
             disabled={settings.moodEnabled === false}
             ariaLabel="Mood indicator"
-          />
-        </Row>
-      </Card>
-
-      <Card
-        title="Interaction Behavior"
-        subtitle="How Screen Buddy responds to your interactions."
-        icon={Hand}
-      >
-        <Row
-          icon={Hand}
-          label="Click to interact"
-          hint="Left click gives her a small reaction and feeds her when hungry"
-        >
-          <Toggle
-            checked={settings.clickToInteract !== false}
-            onChange={(e) => saveSettingsPatch({ clickToInteract: e.target.checked })}
-            ariaLabel="Click to interact"
-          />
-        </Row>
-
-        <Row
-          icon={Move}
-          label="Drag behavior"
-          hint="Hold the right mouse button on the cat to move her"
-        >
-          <Toggle
-            checked={settings.dragBehavior !== false}
-            onChange={(e) => saveSettingsPatch({ dragBehavior: e.target.checked })}
-            ariaLabel="Drag behavior"
-          />
-        </Row>
-
-        <Row
-          icon={Mouse}
-          label="Drag button"
-          hint="Mouse button that picks her up"
-        >
-          <Select
-            value={settings.dragButton || 'right'}
-            onChange={(e) => saveSettingsPatch({ dragButton: e.target.value })}
-            options={dragButtonOptions}
-            ariaLabel="Drag button"
-          />
-        </Row>
-
-        <Row
-          icon={Mouse}
-          label="Left double click"
-          hint="When you double-click the left button"
-        >
-          <Select
-            value={settings.doubleClickAction || 'chat'}
-            onChange={(e) => saveSettingsPatch({ doubleClickAction: e.target.value })}
-            options={actionOptions}
-            ariaLabel="Left double click action"
-          />
-        </Row>
-
-        <Row
-          icon={Mouse}
-          label="Right double click"
-          hint="When you double-click the right button"
-        >
-          <Select
-            value={settings.rightDoubleClickAction || 'settings'}
-            onChange={(e) => saveSettingsPatch({ rightDoubleClickAction: e.target.value })}
-            options={actionOptions}
-            ariaLabel="Right double click action"
           />
         </Row>
       </Card>
@@ -455,6 +386,75 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
             checked={Boolean(settings.needsSwatWhenIgnored)}
             onChange={(e) => saveSettingsPatch({ needsSwatWhenIgnored: e.target.checked })}
             ariaLabel="Swat at cursor when ignored"
+          />
+        </Row>
+      </Card>
+
+      <Card
+        title="Interaction Behavior"
+        subtitle="How Screen Buddy responds to your interactions."
+        icon={Hand}
+      >
+        <Row
+          icon={Hand}
+          label="Click to interact"
+          hint="Left click gives her a small reaction and feeds her when hungry"
+        >
+          <Toggle
+            checked={settings.clickToInteract !== false}
+            onChange={(e) => saveSettingsPatch({ clickToInteract: e.target.checked })}
+            ariaLabel="Click to interact"
+          />
+        </Row>
+
+        <Row
+          icon={Move}
+          label="Drag behavior"
+          hint="Hold the right mouse button on the cat to move her"
+        >
+          <Toggle
+            checked={settings.dragBehavior !== false}
+            onChange={(e) => saveSettingsPatch({ dragBehavior: e.target.checked })}
+            ariaLabel="Drag behavior"
+          />
+        </Row>
+
+        <Row
+          icon={Mouse}
+          label="Drag button"
+          hint="Mouse button that picks her up"
+        >
+          <Select
+            value={settings.dragButton || 'right'}
+            onChange={(e) => saveSettingsPatch({ dragButton: e.target.value })}
+            options={dragButtonOptions}
+            ariaLabel="Drag button"
+          />
+        </Row>
+
+        <Row
+          icon={Mouse}
+          label="Left double click"
+          hint="When you double-click the left button"
+        >
+          <Select
+            value={settings.doubleClickAction || 'chat'}
+            onChange={(e) => saveSettingsPatch({ doubleClickAction: e.target.value })}
+            options={actionOptions}
+            ariaLabel="Left double click action"
+          />
+        </Row>
+
+        <Row
+          icon={Mouse}
+          label="Right double click"
+          hint="When you double-click the right button"
+        >
+          <Select
+            value={settings.rightDoubleClickAction || 'settings'}
+            onChange={(e) => saveSettingsPatch({ rightDoubleClickAction: e.target.value })}
+            options={actionOptions}
+            ariaLabel="Right double click action"
           />
         </Row>
       </Card>

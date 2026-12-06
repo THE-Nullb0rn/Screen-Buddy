@@ -102,16 +102,36 @@ export const SETTINGS_TABS = [
   },
 ]
 
-export default function SettingsModal({ settings: initialSettings, onClose }) {
+export default function SettingsModal({
+  settings: initialSettings,
+  appInfo = null,
+  settingsPath = '',
+  initialUpdateState = null,
+  onClose,
+}) {
   const [settings, setSettings] = useState(initialSettings)
   const [activeTab, setActiveTab] = useState('general')
   const [saveStatus, setSaveStatus] = useState(null) // 'saved' | null
   const [saveError, setSaveError] = useState(null)
-  const [updateState, setUpdateState] = useState(null)
+  const [updateState, setUpdateState] = useState(initialUpdateState)
   const [capabilities, setCapabilities] = useState(null)
+  const [isCompactSidebar, setIsCompactSidebar] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 900px)').matches
+      : false
+  )
   const saveTimerRef = useRef(null)
   const tabButtonRefs = useRef({})
   const contentRef = useRef(null)
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mq = window.matchMedia('(max-width: 900px)')
+    const sync = () => setIsCompactSidebar(mq.matches)
+    sync()
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
+  }, [])
 
   useEffect(() => {
     if (contentRef.current) {
@@ -350,7 +370,8 @@ export default function SettingsModal({ settings: initialSettings, onClose }) {
                 tabIndex={isActive ? 0 : -1}
                 className={`sb-tab-btn ${isActive ? 'sb-tab-btn--active' : ''}`}
                 onClick={() => setActiveTab(tab.id)}
-                title={tab.label}
+                aria-label={tab.label}
+                title={isCompactSidebar ? tab.label : undefined}
               >
                 <IconComponent size={18} className="sb-tab-btn__icon" aria-hidden="true" />
                 <span className="sb-tab-btn__label">{tab.label}</span>
@@ -431,7 +452,7 @@ export default function SettingsModal({ settings: initialSettings, onClose }) {
         <main ref={contentRef} className="sb-content">
           <div className="sb-content__grid">
             {activeTab === 'general' && (
-              <GeneralTab settings={settings} saveSettingsPatch={saveSettingsPatch} capabilities={capabilities} />
+              <GeneralTab settings={settings} saveSettingsPatch={saveSettingsPatch} capabilities={capabilities} appInfo={appInfo} />
             )}
             {activeTab === 'appearance' && (
               <AppearanceTab settings={settings} saveSettingsPatch={saveSettingsPatch} />
@@ -459,11 +480,13 @@ export default function SettingsModal({ settings: initialSettings, onClose }) {
                 onDownloadUpdate={handleDownloadUpdate}
                 onInstallUpdate={handleInstallUpdate}
                 capabilities={capabilities}
+                initialSettingsPath={settingsPath}
               />
             )}
             {activeTab === 'about' && (
               <AboutTab
                 settings={settings}
+                initialAppInfo={appInfo}
                 updateState={updateState}
                 onCheckUpdates={runUpdateCheck}
                 onDownloadUpdate={handleDownloadUpdate}

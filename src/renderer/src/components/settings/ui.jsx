@@ -1,75 +1,17 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { ChevronDown } from 'lucide-react'
 
-export function MasonryGrid({ children }) {
-  const containerRef = useRef(null)
-  const itemRefs = useRef({})
-  const heightsRef = useRef({})
-  const [columnCount, setColumnCount] = useState(1)
-  const [layoutTick, setLayoutTick] = useState(0)
+function computeColumnCount(containerWidth, winWidth, itemCount, maxColumns) {
+  const safeMax = Math.min(maxColumns, Math.max(1, itemCount || 1))
+  const fitCols = Math.max(1, Math.floor((containerWidth + 16) / (340 + 16)))
+  // Keep 1280x720 at up to 2 comfortable columns and >= 1500px wide up to 3 columns
+  const widthCap = winWidth >= 1480 ? 3 : 2
+  return Math.max(1, Math.min(safeMax, widthCap, fitCols))
+}
 
-  const items = React.Children.toArray(children).filter(Boolean)
-
-  useLayoutEffect(() => {
-    const el = containerRef.current
-    if (!el) return
-
-    const updateCols = () => {
-      const w = el.clientWidth || el.getBoundingClientRect().width || 0
-      const winW = typeof window !== 'undefined' ? window.innerWidth : w
-      const maxCols = winW >= 1800 ? 4 : 3
-      const fitCols = Math.max(1, Math.floor((w + 16) / (280 + 16)))
-      const nextCols = Math.max(1, Math.min(maxCols, fitCols, items.length || 1))
-      setColumnCount((prev) => (prev === nextCols ? prev : nextCols))
-    }
-
-    updateCols()
-    const ro = new ResizeObserver(() => updateCols())
-    ro.observe(el)
-    window.addEventListener('resize', updateCols)
-    return () => {
-      ro.disconnect()
-      window.removeEventListener('resize', updateCols)
-    }
-  }, [items.length])
-
-  useLayoutEffect(() => {
-    let changed = false
-    const ro = new ResizeObserver((entries) => {
-      let roChanged = false
-      for (const entry of entries) {
-        const k = entry.target?.dataset?.masonryKey
-        if (k == null) continue
-        const h = Math.round(entry.contentRect?.height ?? entry.target.getBoundingClientRect().height)
-        if (h > 0 && Math.abs((heightsRef.current[k] || 0) - h) > 2) {
-          heightsRef.current[k] = h
-          roChanged = true
-        }
-      }
-      if (roChanged) setLayoutTick((n) => n + 1)
-    })
-
-    items.forEach((child, idx) => {
-      const k = String(child.key ?? idx)
-      const node = itemRefs.current[k]
-      if (!node) return
-      node.dataset.masonryKey = k
-      const h = Math.round(node.getBoundingClientRect().height)
-      if (h > 0 && Math.abs((heightsRef.current[k] || 0) - h) > 2) {
-        heightsRef.current[k] = h
-        changed = true
-      }
-      ro.observe(node)
-    })
-
-    if (changed) {
-      setLayoutTick((n) => n + 1)
-    }
-    return () => ro.disconnect()
-  }, [items.length, columnCount, layoutTick]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const cols = Math.max(1, Math.min(columnCount, items.length || 1))
+function distributeItems(items, cols, getHeight) {
   const colHeights = new Array(cols).fill(0)
+  const itemCols = []
   const buckets = Array.from({ length: cols }, () => [])
 
   items.forEach((child, idx) => {
@@ -78,15 +20,134 @@ export function MasonryGrid({ children }) {
     for (let c = 1; c < cols; c++) {
       if (colHeights[c] < colHeights[shortest]) shortest = c
     }
-    buckets[shortest].push({ child, key: k })
-    colHeights[shortest] += (heightsRef.current[k] || 220) + 16
+    itemCols[idx] = shortest
+    buckets[shortest].push({ child, key: k, idx })
+    colHeights[shortest] += getHeight(k) + 16
   })
+
+  return { buckets, itemCols }
+}
+
+export function MasonryGrid({ children, maxColumns = 3 }) {
+  const containerRef = useRef(null)
+  const itemRefs = useRef({})
+  const committedRef = useRef({ cols: 0, count: 0, itemCols: null })
+  const [measureCols, setMeasureCols] = useState(1)
+  const [layout, setLayout] = useState({ ready: false, cols: 1, itemCols: null })
+
+  const items = React.Children.toArray(children).filter(Boolean)
+
+  useLayoutEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+
+    const resolveTargetCols = () => {
+      const w = el.clientWidth || el.getBoundingClientRect().width || 0
+      const winW = typeof window !== 'undefined' ? window.innerWidth : w
+      const next = computeColumnCount(w, winW, items.length, maxColumns)
+      // Stability guard: avoid bouncing column count near boundary (+/- 12px hysteresis)
+      const prevCols = committedRef.current.cols
+      if (prevCols > 0 && next !== prevCols) {
+        const threshold = prevCols * (340 + 16) - 16
+        if (next > prevCols && w < threshold + 340 + 12) {
+          // Only promote when safely above threshold + hysteresis
+          if (prevCols === 1 && w < 340 + 16 + 340 + 12) return prevCols
+          if (prevCols === 2 && w < 340 * 3 + 32 + 12) return prevCols
+        }
+        if (next < prevCols && prevCols === 2 && w >= 696 - 12 && winW >= 901) {
+          return prevCols
+        }
+        if (next < prevCols && prevCols === 3 && w >= 1052 - 12 && winW >= 1480) {
+          return prevCols
+        }
+      }
+      return next
+    }
+
+    const syncMeasureAndLock = () => {
+      const targetCols = resolveTargetCols()
+      if (targetCols !== measureCols) {
+        setMeasureCols(targetCols)
+        setLayout((prev) => (prev.ready ? { ready: false, cols: targetCols, itemCols: null } : prev))
+        return
+      }
+
+      const prevCommitted = committedRef.current
+      if (
+        prevCommitted.cols === targetCols &&
+        prevCommitted.count === items.length &&
+        Array.isArray(prevCommitted.itemCols) &&
+        prevCommitted.itemCols.length === items.length
+      ) {
+        if (!layout.ready || layout.cols !== targetCols) {
+          setLayout({ ready: true, cols: targetCols, itemCols: prevCommitted.itemCols })
+        }
+        return
+      }
+
+      const measuredHeights = {}
+      for (let idx = 0; idx < items.length; idx++) {
+        const k = String(items[idx].key ?? idx)
+        const node = itemRefs.current[k]
+        measuredHeights[k] = node ? Math.round(node.getBoundingClientRect().height) : 220
+      }
+
+      const { itemCols } = distributeItems(
+        items,
+        targetCols,
+        (k) => measuredHeights[k] || 220
+      )
+      committedRef.current = { cols: targetCols, count: items.length, itemCols }
+      setLayout({ ready: true, cols: targetCols, itemCols })
+    }
+
+    syncMeasureAndLock()
+
+    // Re-evaluate column count ONLY on container width / window resize (never card height resize)
+    let lastWidth = el.clientWidth
+    const onResize = () => {
+      const nextW = el.clientWidth
+      if (Math.abs(nextW - lastWidth) < 2) return
+      lastWidth = nextW
+      const nextCols = resolveTargetCols()
+      if (nextCols !== committedRef.current.cols) {
+        setMeasureCols(nextCols)
+        setLayout({ ready: false, cols: nextCols, itemCols: null })
+      }
+    }
+
+    const ro = new ResizeObserver(onResize)
+    ro.observe(el)
+    window.addEventListener('resize', onResize)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('resize', onResize)
+    }
+  }, [items.length, maxColumns, measureCols, layout.ready, layout.cols]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const activeCols = Math.max(1, Math.min(measureCols, items.length || 1))
+  const buckets = Array.from({ length: activeCols }, () => [])
+
+  if (layout.ready && Array.isArray(layout.itemCols) && layout.itemCols.length === items.length) {
+    items.forEach((child, idx) => {
+      const k = String(child.key ?? idx)
+      const col = Math.min(activeCols - 1, Math.max(0, layout.itemCols[idx] || 0))
+      buckets[col].push({ child, key: k })
+    })
+  } else {
+    // Hidden pre-paint measurement pass at the exact target column count
+    items.forEach((child, idx) => {
+      const k = String(child.key ?? idx)
+      buckets[idx % activeCols].push({ child, key: k })
+    })
+  }
 
   return (
     <div
       ref={containerRef}
       className={`sb-masonry ${items.length <= 1 ? 'sb-masonry--single' : ''}`}
-      data-cols={cols}
+      data-cols={activeCols}
+      style={layout.ready ? undefined : { visibility: 'hidden' }}
     >
       {buckets.map((bucket, colIdx) => (
         <div key={colIdx} className="sb-masonry__col">

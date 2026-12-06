@@ -159,90 +159,6 @@ export default function ChatTab({ settings, saveSettingsPatch }) {
       </Card>
 
       <Card
-        title="Chat Features"
-        subtitle="Configure AI chat features and companion integration."
-        icon={Bot}
-      >
-        <Row
-          icon={Bot}
-          label="Enable Chat & AI"
-          hint="Talk with Screen Buddy using Gemini AI"
-        >
-          <Toggle
-            checked={settings.chatEnabled !== false}
-            onChange={(e) => saveSettingsPatch({ chatEnabled: e.target.checked })}
-            ariaLabel="Enable Chat & AI"
-          />
-        </Row>
-      </Card>
-
-      <Card
-        title="Model Settings"
-        subtitle="Configure the AI model and generation parameters."
-        icon={Cpu}
-      >
-        <Row
-          icon={Cpu}
-          label="Model"
-          hint="Gemini 3.5 Flash Lite is fast, responsive, and cost-effective"
-        >
-          <Select
-            value={selectedModelOption}
-            onChange={handleModelSelectChange}
-            options={MODEL_OPTIONS}
-            ariaLabel="Gemini Model"
-          />
-        </Row>
-        {selectedModelOption === 'custom' && (
-          <Row
-            icon={Cpu}
-            label="Custom model name"
-            hint="Plain text, max 80 chars (letters, digits, dots, underscores, hyphens)"
-          >
-            <TextInput
-              value={customModelInput}
-              onChange={handleCustomModelChange}
-              onBlur={handleCustomModelSave}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') e.currentTarget.blur()
-              }}
-              placeholder="e.g. gemini-2.0-flash-exp"
-              maxLength={80}
-              ariaLabel="Custom model name"
-            />
-          </Row>
-        )}
-        <Row
-          icon={Sliders}
-          label="Temperature"
-          hint="Higher values make output more creative, lower values more focused"
-        >
-          <Slider
-            value={settings.geminiTemperature ?? 0.7}
-            min={0}
-            max={2}
-            step={0.1}
-            onChange={(e) => saveSettingsPatch({ geminiTemperature: Number(e.target.value) })}
-            ariaLabel="Temperature"
-          />
-        </Row>
-        <Row
-          icon={SlidersHorizontal}
-          label="Max Tokens"
-          hint="Maximum length of the generated response"
-        >
-          <Slider
-            value={settings.geminiMaxTokens ?? 1024}
-            min={128}
-            max={2048}
-            step={64}
-            onChange={(e) => saveSettingsPatch({ geminiMaxTokens: Number(e.target.value) })}
-            ariaLabel="Max Tokens"
-          />
-        </Row>
-      </Card>
-
-      <Card
         title="API Configuration"
         subtitle="Set up your API keys and endpoints."
         icon={Key}
@@ -318,6 +234,72 @@ export default function ChatTab({ settings, saveSettingsPatch }) {
             )}
           </div>
         )}
+      </Card>
+
+      <Card
+        title="Model Settings"
+        subtitle="Configure the AI model and generation parameters."
+        icon={Cpu}
+      >
+        <Row
+          icon={Cpu}
+          label="Model"
+          hint="Gemini 3.5 Flash Lite is fast, responsive, and cost-effective"
+        >
+          <Select
+            value={selectedModelOption}
+            onChange={handleModelSelectChange}
+            options={MODEL_OPTIONS}
+            ariaLabel="Gemini Model"
+          />
+        </Row>
+        {selectedModelOption === 'custom' && (
+          <Row
+            icon={Cpu}
+            label="Custom model name"
+            hint="Plain text, max 80 chars (letters, digits, dots, underscores, hyphens)"
+          >
+            <TextInput
+              value={customModelInput}
+              onChange={handleCustomModelChange}
+              onBlur={handleCustomModelSave}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') e.currentTarget.blur()
+              }}
+              placeholder="e.g. gemini-2.0-flash-exp"
+              maxLength={80}
+              ariaLabel="Custom model name"
+            />
+          </Row>
+        )}
+        <Row
+          icon={Sliders}
+          label="Temperature"
+          hint="Higher values make output more creative, lower values more focused"
+        >
+          <Slider
+            value={settings.geminiTemperature ?? 0.7}
+            min={0}
+            max={2}
+            step={0.1}
+            onChange={(e) => saveSettingsPatch({ geminiTemperature: Number(e.target.value) })}
+            ariaLabel="Temperature"
+          />
+        </Row>
+        <Row
+          icon={SlidersHorizontal}
+          label="Max Tokens"
+          hint="Maximum length of the generated response"
+        >
+          <Slider
+            value={settings.geminiMaxTokens ?? 1024}
+            min={128}
+            max={2048}
+            step={64}
+            onChange={(e) => saveSettingsPatch({ geminiMaxTokens: Number(e.target.value) })}
+            ariaLabel="Max Tokens"
+          />
+        </Row>
       </Card>
 
       <Card
@@ -451,6 +433,24 @@ export default function ChatTab({ settings, saveSettingsPatch }) {
             checked={settings.chatBlurBackground !== false}
             onChange={(e) => saveSettingsPatch({ chatBlurBackground: e.target.checked })}
             ariaLabel="Blur background"
+          />
+        </Row>
+      </Card>
+
+      <Card
+        title="Chat Features"
+        subtitle="Configure AI chat features and companion integration."
+        icon={Bot}
+      >
+        <Row
+          icon={Bot}
+          label="Enable Chat & AI"
+          hint="Talk with Screen Buddy using Gemini AI"
+        >
+          <Toggle
+            checked={settings.chatEnabled !== false}
+            onChange={(e) => saveSettingsPatch({ chatEnabled: e.target.checked })}
+            ariaLabel="Enable Chat & AI"
           />
         </Row>
       </Card>

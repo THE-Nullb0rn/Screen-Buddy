@@ -25,8 +25,9 @@ export default function AdvancedTab({
   onDownloadUpdate,
   onInstallUpdate,
   capabilities,
+  initialSettingsPath = '',
 }) {
-  const [settingsPath, setSettingsPath] = useState('')
+  const [settingsPath, setSettingsPath] = useState(initialSettingsPath)
   const [copied, setCopied] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
   const [isResetting, setIsResetting] = useState(false)
@@ -39,10 +40,14 @@ export default function AdvancedTab({
     : 'Wait 10 seconds after login before showing the cat (applies to autostart only)'
 
   useEffect(() => {
+    if (initialSettingsPath) {
+      setSettingsPath(initialSettingsPath)
+      return
+    }
     if (window.api?.getSettingsPath) {
       window.api.getSettingsPath().then((p) => setSettingsPath(p || ''))
     }
-  }, [])
+  }, [initialSettingsPath])
 
   const handleCopyPath = async () => {
     if (!settingsPath) return
@@ -138,6 +143,56 @@ export default function AdvancedTab({
       </Card>
 
       <Card
+        title="Startup & System"
+        subtitle="Configure how Screen Buddy starts and runs with your system."
+        icon={Laptop}
+      >
+        <Row
+          icon={Laptop}
+          label="Start with system"
+          hint={autostartHint}
+          className={autostartDisabled ? 'sb-row--disabled' : ''}
+        >
+          <Toggle
+            checked={autostartDisabled ? false : Boolean(settings.autostart)}
+            onChange={(e) => {
+              if (!autostartDisabled) saveSettingsPatch({ autostart: e.target.checked })
+            }}
+            disabled={autostartDisabled}
+            ariaLabel="Start with system"
+          />
+        </Row>
+
+        <Row
+          icon={Clock}
+          label="Delay startup"
+          hint={delayStartupHint}
+          className={autostartDisabled ? 'sb-row--disabled' : ''}
+        >
+          <Toggle
+            checked={autostartDisabled ? false : Boolean(settings.delayStartup)}
+            onChange={(e) => {
+              if (!autostartDisabled) saveSettingsPatch({ delayStartup: e.target.checked })
+            }}
+            disabled={autostartDisabled}
+            ariaLabel="Delay startup"
+          />
+        </Row>
+
+        <Row
+          icon={Laptop}
+          label="Show tray icon"
+          hint="Hotkeys still work when the tray icon is hidden"
+        >
+          <Toggle
+            checked={settings.showTrayIcon !== false}
+            onChange={(e) => saveSettingsPatch({ showTrayIcon: e.target.checked })}
+            ariaLabel="Show tray icon"
+          />
+        </Row>
+      </Card>
+
+      <Card
         title="Performance"
         subtitle="Optimize performance and resource usage."
         icon={Zap}
@@ -194,56 +249,6 @@ export default function AdvancedTab({
             checked={Boolean(settings.limitBackgroundCpu)}
             onChange={(e) => saveSettingsPatch({ limitBackgroundCpu: e.target.checked })}
             ariaLabel="Limit background CPU usage"
-          />
-        </Row>
-      </Card>
-
-      <Card
-        title="Startup & System"
-        subtitle="Configure how Screen Buddy starts and runs with your system."
-        icon={Laptop}
-      >
-        <Row
-          icon={Laptop}
-          label="Start with system"
-          hint={autostartHint}
-          className={autostartDisabled ? 'sb-row--disabled' : ''}
-        >
-          <Toggle
-            checked={autostartDisabled ? false : Boolean(settings.autostart)}
-            onChange={(e) => {
-              if (!autostartDisabled) saveSettingsPatch({ autostart: e.target.checked })
-            }}
-            disabled={autostartDisabled}
-            ariaLabel="Start with system"
-          />
-        </Row>
-
-        <Row
-          icon={Clock}
-          label="Delay startup"
-          hint={delayStartupHint}
-          className={autostartDisabled ? 'sb-row--disabled' : ''}
-        >
-          <Toggle
-            checked={autostartDisabled ? false : Boolean(settings.delayStartup)}
-            onChange={(e) => {
-              if (!autostartDisabled) saveSettingsPatch({ delayStartup: e.target.checked })
-            }}
-            disabled={autostartDisabled}
-            ariaLabel="Delay startup"
-          />
-        </Row>
-
-        <Row
-          icon={Laptop}
-          label="Show tray icon"
-          hint="Hotkeys still work when the tray icon is hidden"
-        >
-          <Toggle
-            checked={settings.showTrayIcon !== false}
-            onChange={(e) => saveSettingsPatch({ showTrayIcon: e.target.checked })}
-            ariaLabel="Show tray icon"
           />
         </Row>
       </Card>

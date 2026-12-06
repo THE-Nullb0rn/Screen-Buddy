@@ -137,24 +137,26 @@ export default function ShortcutsTab({ settings }) {
                 <span className="sb-bind-item__label">{bind.label}</span>
                 <div className="sb-code-box">
                   <code className="sb-code-box__text">{bind.code}</code>
-                  <Button
-                    variant="secondary"
-                    size="small"
-                    onClick={() => copyToClipboard(bind.code, bind.id)}
-                    aria-label={`Copy ${bind.label} bind`}
-                  >
-                    {copiedId === bind.id ? (
-                      <>
-                        <Check size={12} className="sb-icon--ok" />
-                        <span>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy size={12} />
-                        <span>Copy</span>
-                      </>
-                    )}
-                  </Button>
+                  <div className="sb-code-box__actions">
+                    <Button
+                      variant="secondary"
+                      size="small"
+                      onClick={() => copyToClipboard(bind.code, bind.id)}
+                      aria-label={`Copy ${bind.label} bind`}
+                    >
+                      {copiedId === bind.id ? (
+                        <>
+                          <Check size={12} className="sb-icon--ok" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy size={12} />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </Button>
+                  </div>
                 </div>
               </div>
             ))}

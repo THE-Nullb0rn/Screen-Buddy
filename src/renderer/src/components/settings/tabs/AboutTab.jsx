@@ -15,20 +15,25 @@ import {
 
 export default function AboutTab({
   settings = {},
+  initialAppInfo = null,
   updateState,
   onCheckUpdates,
   onDownloadUpdate,
   onInstallUpdate,
 }) {
-  const [appInfo, setAppInfo] = useState(null)
+  const [appInfo, setAppInfo] = useState(initialAppInfo)
 
   useEffect(() => {
+    if (initialAppInfo) {
+      setAppInfo(initialAppInfo)
+      return
+    }
     if (window.api?.getAppInfo) {
       window.api.getAppInfo().then(setAppInfo)
     } else if (window.api?.getVersion) {
       window.api.getVersion().then((ver) => setAppInfo({ version: ver }))
     }
-  }, [])
+  }, [initialAppInfo])
 
   const openUrl = (url) => {
     if (window.api?.openExternal) {

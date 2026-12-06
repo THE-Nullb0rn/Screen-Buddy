@@ -2,7 +2,7 @@ import React from 'react'
 import { Card, MasonryGrid, Row, Toggle, Slider, Button } from '../ui'
 import { Power, Pause, RefreshCw, Volume2, Volume, MessageSquare } from 'lucide-react'
 
-export default function GeneralTab({ settings, saveSettingsPatch, capabilities }) {
+export default function GeneralTab({ settings, saveSettingsPatch, capabilities, appInfo = null }) {
   const autostartDisabled = capabilities?.autostart?.available === false
   const autostartHint = autostartDisabled
     ? (capabilities?.autostart?.reason || 'Available in the installed app')
@@ -10,7 +10,7 @@ export default function GeneralTab({ settings, saveSettingsPatch, capabilities }
 
   const [stayPut, setStayPutState] = React.useState(false)
   const isLinux = window.api?.platform === 'linux'
-  const [quitCommand, setQuitCommand] = React.useState('screen-buddy --quit')
+  const [quitCommand, setQuitCommand] = React.useState(appInfo?.quitCommand || 'screen-buddy --quit')
   const [quitArmed, setQuitArmed] = React.useState(false)
   const quitConfirmTimerRef = React.useRef(null)
 
@@ -19,7 +19,7 @@ export default function GeneralTab({ settings, saveSettingsPatch, capabilities }
     window.api?.getStayPut?.().then((val) => {
       if (mounted) setStayPutState(Boolean(val))
     })
-    if (isLinux) {
+    if (isLinux && !appInfo?.quitCommand) {
       window.api?.getAppInfo?.().then((info) => {
         if (mounted && info?.quitCommand) {
           setQuitCommand(info.quitCommand)
@@ -37,7 +37,7 @@ export default function GeneralTab({ settings, saveSettingsPatch, capabilities }
         quitConfirmTimerRef.current = null
       }
     }
-  }, [isLinux])
+  }, [isLinux, appInfo?.quitCommand])
 
   const handleQuitClick = () => {
     if (!quitArmed) {
@@ -66,6 +66,46 @@ export default function GeneralTab({ settings, saveSettingsPatch, capabilities }
 
   return (
     <MasonryGrid>
+      <Card title="Sound Effects" icon={Volume2}>
+        <Row
+          icon={Volume2}
+          label="Sound Effects"
+          hint="Play sound effects for interactions"
+        >
+          <Toggle
+            checked={Boolean(settings.soundEffects)}
+            onChange={(e) => saveSettingsPatch({ soundEffects: e.target.checked })}
+            ariaLabel="Sound Effects"
+          />
+        </Row>
+        <Row
+          icon={Volume}
+          label="Volume"
+          hint="Volume for sound effects"
+        >
+          <Slider
+            value={settings.soundVolume ?? 70}
+            min={0}
+            max={100}
+            step={1}
+            unit="%"
+            onChange={(e) => saveSettingsPatch({ soundVolume: Number(e.target.value) })}
+            ariaLabel="Volume"
+          />
+        </Row>
+        <Row
+          icon={MessageSquare}
+          label="Cat voice / meows"
+          hint="Play meow sounds when interacting with the cat"
+        >
+          <Toggle
+            checked={Boolean(settings.catVoiceSounds)}
+            onChange={(e) => saveSettingsPatch({ catVoiceSounds: e.target.checked })}
+            ariaLabel="Cat voice / meows"
+          />
+        </Row>
+      </Card>
+
       <Card title="App" icon={Power}>
         <Row
           icon={Power}
@@ -127,46 +167,6 @@ export default function GeneralTab({ settings, saveSettingsPatch, capabilities }
           >
             {quitArmed ? 'Confirm quit' : 'Quit'}
           </Button>
-        </Row>
-      </Card>
-
-      <Card title="Sound Effects" icon={Volume2}>
-        <Row
-          icon={Volume2}
-          label="Sound Effects"
-          hint="Play sound effects for interactions"
-        >
-          <Toggle
-            checked={Boolean(settings.soundEffects)}
-            onChange={(e) => saveSettingsPatch({ soundEffects: e.target.checked })}
-            ariaLabel="Sound Effects"
-          />
-        </Row>
-        <Row
-          icon={Volume}
-          label="Volume"
-          hint="Volume for sound effects"
-        >
-          <Slider
-            value={settings.soundVolume ?? 70}
-            min={0}
-            max={100}
-            step={1}
-            unit="%"
-            onChange={(e) => saveSettingsPatch({ soundVolume: Number(e.target.value) })}
-            ariaLabel="Volume"
-          />
-        </Row>
-        <Row
-          icon={MessageSquare}
-          label="Cat voice / meows"
-          hint="Play meow sounds when interacting with the cat"
-        >
-          <Toggle
-            checked={Boolean(settings.catVoiceSounds)}
-            onChange={(e) => saveSettingsPatch({ catVoiceSounds: e.target.checked })}
-            ariaLabel="Cat voice / meows"
-          />
         </Row>
       </Card>
     </MasonryGrid>
