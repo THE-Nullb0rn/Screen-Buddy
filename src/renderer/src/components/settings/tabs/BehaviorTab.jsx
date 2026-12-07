@@ -94,7 +94,7 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
   ]
 
   return (
-    <MasonryGrid maxColumns={2}>
+    <MasonryGrid>
       <Card
         title="Activity Reactions"
         subtitle="Choose what wakes up Screen Buddy and how it reacts."
@@ -205,192 +205,6 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
       </Card>
 
       <Card
-        title="Mood System"
-        subtitle="Your buddy's mood changes based on your activity and interactions."
-        icon={Smile}
-      >
-        <Row
-          icon={Smile}
-          label="Enable mood system"
-          hint="Let your buddy have dynamic moods based on activity"
-        >
-          <Toggle
-            checked={settings.moodEnabled !== false}
-            onChange={(e) => saveSettingsPatch({ moodEnabled: e.target.checked })}
-            ariaLabel="Enable mood system"
-          />
-        </Row>
-
-        <Row
-          icon={Smile}
-          label="Mood indicator"
-          hint="Display mood icon near the cat"
-        >
-          <Select
-            value={settings.moodIndicator || 'hover'}
-            onChange={(e) => saveSettingsPatch({ moodIndicator: e.target.value })}
-            options={moodIndicatorOptions}
-            disabled={settings.moodEnabled === false}
-            ariaLabel="Mood indicator"
-          />
-        </Row>
-      </Card>
-
-      <Card
-        title="Hunger & Needs"
-        subtitle="Keep your buddy happy and healthy."
-        icon={Utensils}
-      >
-        <Row
-          icon={Utensils}
-          label="Enable hunger system"
-          hint="Your buddy gets hungry over time and needs feeding"
-        >
-          <Toggle
-            checked={Boolean(settings.hungerEnabled)}
-            onChange={(e) => saveSettingsPatch({ hungerEnabled: e.target.checked })}
-            ariaLabel="Enable hunger system"
-          />
-        </Row>
-
-        <Row
-          icon={Utensils}
-          label="Hunger rate"
-          hint="How fast hunger levels increase"
-        >
-          <Select
-            value={settings.hungerRate || 'normal'}
-            onChange={(e) => saveSettingsPatch({ hungerRate: e.target.value })}
-            options={hungerRateOptions}
-            ariaLabel="Hunger rate"
-          />
-        </Row>
-
-        <Row
-          icon={Bell}
-          label="Notify when hungry"
-          hint="Show a gentle hunger alert bubble"
-        >
-          <Toggle
-            checked={settings.hungerNotify !== false}
-            onChange={(e) => saveSettingsPatch({ hungerNotify: e.target.checked })}
-            ariaLabel="Notify when hungry"
-          />
-        </Row>
-
-        <Row
-          icon={Utensils}
-          label="Behavior when hungry"
-          hint="How your buddy acts when hungry"
-        >
-          <Select
-            value={settings.hungerBehavior || 'search-food'}
-            onChange={(e) => saveSettingsPatch({ hungerBehavior: e.target.value })}
-            options={hungerBehaviorOptions}
-            ariaLabel="Behavior when hungry"
-          />
-        </Row>
-
-        <Row
-          icon={Moon}
-          label="Pause hunger while sleeping"
-          hint="Do not increase hunger when the cat is sleeping"
-        >
-          <Toggle
-            checked={settings.hungerPauseSleeping !== false}
-            onChange={(e) => saveSettingsPatch({ hungerPauseSleeping: e.target.checked })}
-            ariaLabel="Pause hunger while sleeping"
-          />
-        </Row>
-
-        <Row
-          icon={Droplet}
-          label="Enable thirst system"
-          hint="Your buddy gets thirsty over time and needs water"
-        >
-          <Toggle
-            checked={Boolean(settings.thirstEnabled)}
-            onChange={(e) => saveSettingsPatch({ thirstEnabled: e.target.checked })}
-            ariaLabel="Enable thirst system"
-          />
-        </Row>
-
-        <Row
-          icon={Droplet}
-          label="Thirst rate"
-          hint="How fast thirst levels increase"
-        >
-          <Select
-            value={settings.thirstRate || 'normal'}
-            onChange={(e) => saveSettingsPatch({ thirstRate: e.target.value })}
-            options={hungerRateOptions}
-            ariaLabel="Thirst rate"
-          />
-        </Row>
-
-        <Row
-          icon={Bell}
-          label="Notify when thirsty"
-          hint="Show a gentle thirst alert bubble"
-        >
-          <Toggle
-            checked={settings.thirstNotify !== false}
-            onChange={(e) => saveSettingsPatch({ thirstNotify: e.target.checked })}
-            ariaLabel="Notify when thirsty"
-          />
-        </Row>
-
-        <Row
-          icon={Droplet}
-          label="Behavior when thirsty"
-          hint="How your buddy acts when thirsty"
-        >
-          <Select
-            value={settings.thirstBehavior || 'search-water'}
-            onChange={(e) => saveSettingsPatch({ thirstBehavior: e.target.value })}
-            options={thirstBehaviorOptions}
-            ariaLabel="Behavior when thirsty"
-          />
-        </Row>
-
-        <Row
-          icon={Moon}
-          label="Pause thirst while sleeping"
-          hint="Do not increase thirst when the cat is sleeping"
-        >
-          <Toggle
-            checked={settings.thirstPauseSleeping !== false}
-            onChange={(e) => saveSettingsPatch({ thirstPauseSleeping: e.target.checked })}
-            ariaLabel="Pause thirst while sleeping"
-          />
-        </Row>
-
-        <Row
-          icon={Volume2}
-          label="Meow when ignored"
-          hint="Meow if a hunger or thirst card is ignored (requires Cat voice enabled)"
-        >
-          <Toggle
-            checked={settings.needsMeowWhenIgnored !== false}
-            onChange={(e) => saveSettingsPatch({ needsMeowWhenIgnored: e.target.checked })}
-            ariaLabel="Meow when ignored"
-          />
-        </Row>
-
-        <Row
-          icon={Hand}
-          label="Swat at cursor when ignored"
-          hint="Play a swat animation near the cursor when hunger or thirst is ignored"
-        >
-          <Toggle
-            checked={Boolean(settings.needsSwatWhenIgnored)}
-            onChange={(e) => saveSettingsPatch({ needsSwatWhenIgnored: e.target.checked })}
-            ariaLabel="Swat at cursor when ignored"
-          />
-        </Row>
-      </Card>
-
-      <Card
         title="Interaction Behavior"
         subtitle="How Screen Buddy responds to your interactions."
         icon={Hand}
@@ -455,6 +269,204 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
             onChange={(e) => saveSettingsPatch({ rightDoubleClickAction: e.target.value })}
             options={actionOptions}
             ariaLabel="Right double click action"
+          />
+        </Row>
+      </Card>
+
+      <Card
+        title="Hunger"
+        subtitle="Optional meal nudges (off by default)."
+        icon={Utensils}
+      >
+        <Row
+          icon={Utensils}
+          label="Enable hunger system"
+          hint="Your buddy gets hungry over time and needs feeding"
+        >
+          <Toggle
+            checked={Boolean(settings.hungerEnabled)}
+            onChange={(e) => saveSettingsPatch({ hungerEnabled: e.target.checked })}
+            ariaLabel="Enable hunger system"
+          />
+        </Row>
+
+        <Row
+          icon={Utensils}
+          label="Hunger rate"
+          hint="How fast hunger levels increase"
+        >
+          <Select
+            value={settings.hungerRate || 'normal'}
+            onChange={(e) => saveSettingsPatch({ hungerRate: e.target.value })}
+            options={hungerRateOptions}
+            ariaLabel="Hunger rate"
+          />
+        </Row>
+
+        <Row
+          icon={Bell}
+          label="Notify when hungry"
+          hint="Show a gentle hunger alert bubble"
+        >
+          <Toggle
+            checked={settings.hungerNotify !== false}
+            onChange={(e) => saveSettingsPatch({ hungerNotify: e.target.checked })}
+            ariaLabel="Notify when hungry"
+          />
+        </Row>
+
+        <Row
+          icon={Utensils}
+          label="Behavior when hungry"
+          hint="How your buddy acts when hungry"
+        >
+          <Select
+            value={settings.hungerBehavior || 'search-food'}
+            onChange={(e) => saveSettingsPatch({ hungerBehavior: e.target.value })}
+            options={hungerBehaviorOptions}
+            ariaLabel="Behavior when hungry"
+          />
+        </Row>
+
+        <Row
+          icon={Moon}
+          label="Pause hunger while sleeping"
+          hint="Do not increase hunger when the cat is sleeping"
+        >
+          <Toggle
+            checked={settings.hungerPauseSleeping !== false}
+            onChange={(e) => saveSettingsPatch({ hungerPauseSleeping: e.target.checked })}
+            ariaLabel="Pause hunger while sleeping"
+          />
+        </Row>
+      </Card>
+
+      <Card
+        title="Thirst"
+        subtitle="Optional water nudges (off by default)."
+        icon={Droplet}
+      >
+        <Row
+          icon={Droplet}
+          label="Enable thirst system"
+          hint="Your buddy gets thirsty over time and needs water"
+        >
+          <Toggle
+            checked={Boolean(settings.thirstEnabled)}
+            onChange={(e) => saveSettingsPatch({ thirstEnabled: e.target.checked })}
+            ariaLabel="Enable thirst system"
+          />
+        </Row>
+
+        <Row
+          icon={Droplet}
+          label="Thirst rate"
+          hint="How fast thirst levels increase"
+        >
+          <Select
+            value={settings.thirstRate || 'normal'}
+            onChange={(e) => saveSettingsPatch({ thirstRate: e.target.value })}
+            options={hungerRateOptions}
+            ariaLabel="Thirst rate"
+          />
+        </Row>
+
+        <Row
+          icon={Bell}
+          label="Notify when thirsty"
+          hint="Show a gentle thirst alert bubble"
+        >
+          <Toggle
+            checked={settings.thirstNotify !== false}
+            onChange={(e) => saveSettingsPatch({ thirstNotify: e.target.checked })}
+            ariaLabel="Notify when thirsty"
+          />
+        </Row>
+
+        <Row
+          icon={Droplet}
+          label="Behavior when thirsty"
+          hint="How your buddy acts when thirsty"
+        >
+          <Select
+            value={settings.thirstBehavior || 'search-water'}
+            onChange={(e) => saveSettingsPatch({ thirstBehavior: e.target.value })}
+            options={thirstBehaviorOptions}
+            ariaLabel="Behavior when thirsty"
+          />
+        </Row>
+
+        <Row
+          icon={Moon}
+          label="Pause thirst while sleeping"
+          hint="Do not increase thirst when the cat is sleeping"
+        >
+          <Toggle
+            checked={settings.thirstPauseSleeping !== false}
+            onChange={(e) => saveSettingsPatch({ thirstPauseSleeping: e.target.checked })}
+            ariaLabel="Pause thirst while sleeping"
+          />
+        </Row>
+      </Card>
+
+      <Card
+        title="When she's ignored"
+        subtitle="Shared alerts when a hunger or thirst card is unanswered."
+        icon={Bell}
+      >
+        <Row
+          icon={Volume2}
+          label="Meow when ignored"
+          hint="Meow if a hunger or thirst card is ignored (requires Cat voice enabled)"
+        >
+          <Toggle
+            checked={settings.needsMeowWhenIgnored !== false}
+            onChange={(e) => saveSettingsPatch({ needsMeowWhenIgnored: e.target.checked })}
+            ariaLabel="Meow when ignored"
+          />
+        </Row>
+
+        <Row
+          icon={Hand}
+          label="Swat at cursor when ignored"
+          hint="Play a swat animation near the cursor when hunger or thirst is ignored"
+        >
+          <Toggle
+            checked={Boolean(settings.needsSwatWhenIgnored)}
+            onChange={(e) => saveSettingsPatch({ needsSwatWhenIgnored: e.target.checked })}
+            ariaLabel="Swat at cursor when ignored"
+          />
+        </Row>
+      </Card>
+
+      <Card
+        title="Mood System"
+        subtitle="Your buddy's mood changes based on your activity and interactions."
+        icon={Smile}
+      >
+        <Row
+          icon={Smile}
+          label="Enable mood system"
+          hint="Let your buddy have dynamic moods based on activity"
+        >
+          <Toggle
+            checked={settings.moodEnabled !== false}
+            onChange={(e) => saveSettingsPatch({ moodEnabled: e.target.checked })}
+            ariaLabel="Enable mood system"
+          />
+        </Row>
+
+        <Row
+          icon={Smile}
+          label="Mood indicator"
+          hint="Display mood icon near the cat"
+        >
+          <Select
+            value={settings.moodIndicator || 'hover'}
+            onChange={(e) => saveSettingsPatch({ moodIndicator: e.target.value })}
+            options={moodIndicatorOptions}
+            disabled={settings.moodEnabled === false}
+            ariaLabel="Mood indicator"
           />
         </Row>
       </Card>
