@@ -2834,6 +2834,10 @@ export default function Mascot({
       if (clampedX !== posRef.current.x) {
         posRef.current = { x: clampedX, y: posRef.current.y }
         setX(clampedX)
+        dragTargetRef.current = { ...posRef.current }
+        if (posRef.current.y >= floorY - 5 && posRef.current.y <= floorY + 5) {
+          sendWindowMoveRef.current?.(clampedX, posRef.current.y, 'window_sync')
+        }
       }
       if (posRef.current.y < floorY - 5) {
         console.log(`[move] start source=spawn_fall from=(${Math.round(posRef.current.x)},${Math.round(posRef.current.y)}) to=(${Math.round(posRef.current.x)},${Math.round(floorY)})`)
@@ -2879,6 +2883,7 @@ export default function Mascot({
         posRef.current = { x: posRef.current.x, y: floorY }
         setY(floorY)
         dragTargetRef.current = { ...posRef.current }
+        sendWindowMoveRef.current?.(posRef.current.x, floorY, 'window_sync')
         triggerAccentRef.current('is-squash')
         setRoamEpoch((n) => n + 1)
         window.api?.persistPosition?.(posRef.current.x, floorY)

@@ -85,6 +85,7 @@ const {
 const { createAppFocusClassTracker } = require('./appFocusHelpers')
 const {
   SPECIAL_PARK_WORKSPACE,
+  DEFAULT_STARTUP_DELAY_MS,
   hasQuitFlag,
   formatLinuxQuitCommand,
   createHiddenStateTracker,
@@ -93,6 +94,8 @@ const {
   shouldBlockWindowMoveWhileParked,
   createDropFallQueueManager,
   isFastTimingsEnv,
+  resolveStartupDelayMs,
+  evaluateDelayedShowAction,
 } = require('./appLifecycleHelpers')
 const {
   limitAttachmentText,
@@ -113,9 +116,8 @@ const {
   TREATMENT_CAT_CY,
   getDisplayForPoint,
   getDisplayCatGeometry,
-  getDefaultMascotPosition,
-  clampWindowPosition,
   clampCatCenterPosition,
+  resolveOverlayWindowPosition,
   computeBubblePosition,
 } = require('./displayGeometry')
 
@@ -579,7 +581,14 @@ app.whenReady().then(async () => {
   // Monitor display changes (resolution, scaling, connect/disconnect)
   const handleDisplayChange = (eventType) => {
     logDisplayMetrics(eventType)
-    restoreMascotPositionOnResume(eventType)
+    if (startupDelayPending && mainWindow && !mainWindow.isDestroyed()) {
+      const refreshed = getSavedMascotPosition(eventType)
+      lastKnownCatWinX = refreshed.x
+      lastKnownCatWinY = refreshed.y
+      applyOverlayWindowPosition(refreshed.x, refreshed.y, `display-pending-${eventType}`)
+    } else {
+      restoreMascotPositionOnResume(eventType)
+    }
     sendDisplayGeometryToRenderer()
   }
   electronScreen.on('display-added', () => handleDisplayChange('display-added'))
@@ -639,6 +648,7 @@ app.whenReady().then(async () => {
     }
     mainWindow?.webContents.send('stay-put:changed', isStayPut)
     mainWindow?.webContents.send('fullscreen:pause-state', hiddenStateTracker.isFullscreen())
+    mainWindow?.webContents.send('startup:delay-state', { delayed: startupDelayPending })
     if (hiddenStateTracker.isLocked()) {
       mainWindow?.webContents.send('power:lock-screen')
     }
@@ -967,6 +977,7 @@ app.on('quit', (event, exitCode) => {
 
 let beforeQuitHandled = false
 app.on('before-quit', () => {
+  clearStartupDelayTimer()
   releaseSingleInstanceLock()
   if (beforeQuitHandled) return
   beforeQuitHandled = true
@@ -986,8 +997,18 @@ app.on('before-quit', () => {
   destroyAllWindows()
 })
 
-// ─── Pause / fullscreen / lock / hotkey state ────────────────────────────────
+// ─── Pause / fullscreen / lock / hotkey / startup-delay state ────────────────
+let startupDelayPending = false
+let startupDelayTimer = null
 let isParked = false
+
+function clearStartupDelayTimer() {
+  if (startupDelayTimer) {
+    clearTimeout(startupDelayTimer)
+    startupDelayTimer = null
+  }
+  startupDelayPending = false
+}
 let parkSeq = 0
 let preParkSavedPos = null // { x, y }
 let parkBubbleVisible = false // whether bubble window was visible when parked
@@ -1250,6 +1271,9 @@ async function unpark(reason) {
       mainWindow?.setPosition(Math.round(restoreX), Math.round(restoreY))
     } catch (_) {
       /* ignore */
+    }
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      mainWindow.showInactive()
     }
     try {
       await execFileAsync('hyprctl', ['dispatch', 'movewindowpixel', `exact ${Math.round(restoreX)} ${Math.round(restoreY)},title:^(${WINDOW_TITLE})$`])
@@ -3011,8 +3035,14 @@ function openSettingsWindow(initialTab = null) {
 
 function createOverlayWindow() {
   const isAutostart = process.argv.includes('--autostart')
-  const shouldDelayStartup = isAutostart && Boolean(settings?.delayStartup)
-  const savedPosition = getSavedMascotPosition()
+  const delayMs = resolveStartupDelayMs({
+    isAutostart,
+    delayStartup: Boolean(settings?.delayStartup),
+    isPackaged: app.isPackaged,
+    env: process.env,
+  })
+  const shouldDelayStartup = delayMs > 0
+  const savedPosition = getSavedMascotPosition('startup')
   const appIcon = getAppWindowIcon()
   mainWindow = new BrowserWindow({
     title: WINDOW_TITLE,
@@ -3136,32 +3166,25 @@ function createOverlayWindow() {
     mainWindow.webContents.openDevTools({ mode: 'detach' })
   }
 
-  if (shouldDelayStartup) {
-    console.log('[main] Autostart detected with delayStartup enabled: waiting 10s before showing cat')
-    setTimeout(() => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.showInactive()
-        console.log('[main] 10s startup delay elapsed: overlay window shown')
-      }
-    }, 10000)
-  } else {
-    // showInactive() prevents stealing focus from the user's active app on startup
-    mainWindow.showInactive()
-  }
   // Seed the cat window position tracker from the saved position so that
   // positionBubbleWindow() has a valid anchor before the first cat move.
   lastKnownCatWinX = savedPosition.x
   lastKnownCatWinY = savedPosition.y
   console.log(`[main] Overlay created at saved mascot position (${savedPosition.x}, ${savedPosition.y}); lastKnownCatWin seeded to (${lastKnownCatWinX},${lastKnownCatWinY})`)
 
-  setTimeout(() => {
-    restoreMascotPositionOnResume('init:100ms')
-    reRaiseAndPinWindows('init:100ms')
-  }, 100)
-  setTimeout(() => {
-    restoreMascotPositionOnResume('init:500ms')
-    reRaiseAndPinWindows('init:500ms')
-  }, 500)
+  clearStartupDelayTimer()
+  if (shouldDelayStartup) {
+    startupDelayPending = true
+    console.log(`[main] Autostart detected with delayStartup enabled: waiting ${delayMs}ms before showing cat (default=${DEFAULT_STARTUP_DELAY_MS}ms)`)
+    startupDelayTimer = setTimeout(() => {
+      completeDelayedStartupShow(delayMs)
+    }, delayMs)
+  } else {
+    // showInactive() prevents stealing focus from the user's active app on startup
+    startupDelayPending = false
+    mainWindow.showInactive()
+    schedulePostShowSettling('init')
+  }
 
   // ── Primary-window close → quit the whole application ───────────────────
   // Without this handler:
@@ -3181,6 +3204,7 @@ function createOverlayWindow() {
   })
 
   mainWindow.on('closed', () => {
+    clearStartupDelayTimer()
     mainWindow = null  // Null immediately so the IPC guard drops any in-flight events
     if (!isShuttingDown && !isQuitting) {
       console.log('[main] Primary overlay window closed — quitting application')
@@ -3240,29 +3264,92 @@ function setWindowBoundsSafely(win, bounds, tag = 'window') {
   }
 }
 
-function getSavedMascotPosition() {
+function applyOverlayWindowPosition(x, y, tag = 'mainWindow') {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const roundX = Math.round(x)
+  const roundY = Math.round(y)
+  if (!Number.isFinite(roundX) || !Number.isFinite(roundY)) return
+  try {
+    if (process.platform === 'win32') {
+      setWindowBoundsSafely(mainWindow, { x: roundX, y: roundY, width: currentWinW, height: currentWinH }, tag)
+    } else {
+      mainWindow.setPosition(roundX, roundY)
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function schedulePostShowSettling(prefix = 'init') {
+  setTimeout(() => {
+    if (isShuttingDown || !mainWindow || mainWindow.isDestroyed()) return
+    restoreMascotPositionOnResume(`${prefix}:100ms`)
+    reRaiseAndPinWindows(`${prefix}:100ms`)
+  }, 100)
+  setTimeout(() => {
+    if (isShuttingDown || !mainWindow || mainWindow.isDestroyed()) return
+    restoreMascotPositionOnResume(`${prefix}:500ms`)
+    reRaiseAndPinWindows(`${prefix}:500ms`)
+  }, 500)
+}
+
+function completeDelayedStartupShow(delayMs) {
+  startupDelayTimer = null
+  startupDelayPending = false
+  const action = evaluateDelayedShowAction({
+    isShuttingDown,
+    isQuitting,
+    windowAlive: Boolean(mainWindow && !mainWindow.isDestroyed()),
+    isHiddenByState: hiddenStateTracker.isHidden(),
+  })
+  if (action.reason === 'unavailable') return
+
+  const freshPosition = getSavedMascotPosition('delay-show')
+  lastKnownCatWinX = freshPosition.x
+  lastKnownCatWinY = freshPosition.y
+
+  if (action.reason === 'hidden_state_parked') {
+    preParkSavedPos = { x: freshPosition.x, y: freshPosition.y }
+    console.log(`[main] ${delayMs}ms startup delay elapsed while hidden (fullscreen/locked); keeping parked at (${freshPosition.x}, ${freshPosition.y})`)
+    sendDisplayGeometryToRenderer()
+    if (!mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('startup:delay-state', { delayed: false, mascotPosition: freshPosition })
+    }
+    return
+  }
+
+  applyOverlayWindowPosition(freshPosition.x, freshPosition.y, 'delay-show')
+  mainWindow.showInactive()
+  console.log(`[main] ${delayMs}ms startup delay elapsed: overlay window shown at (${freshPosition.x}, ${freshPosition.y}) reason=${freshPosition.reason}`)
+
+  sendDisplayGeometryToRenderer()
+  if (!mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('startup:delay-state', { delayed: false, mascotPosition: freshPosition })
+  }
+
+  restoreMascotPositionOnResume('delay-show:immediate')
+  reRaiseAndPinWindows('delay-show:immediate')
+  schedulePostShowSettling('delay-show')
+}
+
+function getSavedMascotPosition(reason = 'startup') {
   const displays = electronScreen.getAllDisplays()
   const primary = electronScreen.getPrimaryDisplay()
   const saved = settings?.mascotPosition
+  const resolved = resolveOverlayWindowPosition({
+    displays,
+    primaryDisplay: primary,
+    savedPosition: saved,
+    winWidth: NORMAL_WIN_W,
+    winHeight: NORMAL_WIN_H,
+  })
 
-  // If no position saved or invalid, use default (bottom-right standing on floor of primary display)
-  if (!saved || !Number.isFinite(saved.x) || !Number.isFinite(saved.y)) {
-    const def = getDefaultMascotPosition(primary)
-    logDisplayMetrics('startup-default', def.x, def.y)
-    return { x: def.x, y: def.y }
+  if (resolved.reason === 'clamped' && saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
+    console.log(`[display] saved mascot position (${Math.round(saved.x)}, ${Math.round(saved.y)}) outside workArea, corrected to (${resolved.x}, ${resolved.y}) on display ${resolved.display?.id}`)
   }
 
-  const rawX = Math.round(saved.x)
-  const rawY = Math.round(saved.y)
-
-  // Validate and clamp saved position to nearest/containing connected display
-  const clamped = clampWindowPosition(displays, rawX, rawY, NORMAL_WIN_W, NORMAL_WIN_H)
-  if (clamped.x !== rawX || clamped.y !== rawY) {
-    console.log(`[display] saved mascot position (${rawX}, ${rawY}) outside workArea, corrected to (${clamped.x}, ${clamped.y}) on display ${clamped.display?.id}`)
-  }
-
-  logDisplayMetrics('startup-clamped', clamped.x, clamped.y)
-  return { x: clamped.x, y: clamped.y }
+  logDisplayMetrics(`${reason}-${resolved.reason}`, resolved.x, resolved.y)
+  return resolved
 }
 
 function logDisplayMetrics(reason, currentWinX, currentWinY) {
@@ -3292,25 +3379,22 @@ async function restoreMascotPositionOnResume(reason = 'resume') {
   restorePositionInFlight = true
   try {
     const displays = electronScreen.getAllDisplays()
-    const targetX = (lastKnownCatWinX !== null && Number.isFinite(lastKnownCatWinX)) ? lastKnownCatWinX : (settings?.mascotPosition?.x || 0)
-    const targetY = (lastKnownCatWinY !== null && Number.isFinite(lastKnownCatWinY)) ? lastKnownCatWinY : (settings?.mascotPosition?.y || 0)
-
-    const clamped = clampWindowPosition(displays, targetX, targetY, currentWinW, currentWinH)
-    const clampedX = clamped.x
-    const clampedY = clamped.y
+    const primary = electronScreen.getPrimaryDisplay()
+    const hasLastKnown = lastKnownCatWinX !== null && Number.isFinite(lastKnownCatWinX) && lastKnownCatWinY !== null && Number.isFinite(lastKnownCatWinY)
+    const resolved = resolveOverlayWindowPosition({
+      displays,
+      primaryDisplay: primary,
+      savedPosition: hasLastKnown ? { x: lastKnownCatWinX, y: lastKnownCatWinY } : settings?.mascotPosition,
+      winWidth: currentWinW,
+      winHeight: currentWinH,
+    })
+    const clampedX = resolved.x
+    const clampedY = resolved.y
 
     lastKnownCatWinX = clampedX
     lastKnownCatWinY = clampedY
 
-    try {
-      if (process.platform === 'win32') {
-        setWindowBoundsSafely(mainWindow, { x: clampedX, y: clampedY, width: currentWinW, height: currentWinH }, 'mainWindow')
-      } else {
-        mainWindow.setPosition(clampedX, clampedY)
-      }
-    } catch {
-      // ignore
-    }
+    applyOverlayWindowPosition(clampedX, clampedY, 'mainWindow')
 
     if (process.env.HYPRLAND_INSTANCE_SIGNATURE) {
       try {
@@ -3743,6 +3827,16 @@ function registerIpcHandlers() {
     return safeSettingsForRenderer(settings)
   })
 
+  ipcMain.handle('startup:get-delay-state', () => {
+    const pos = (!startupDelayPending && lastKnownCatWinX !== null && Number.isFinite(lastKnownCatWinX) && lastKnownCatWinY !== null && Number.isFinite(lastKnownCatWinY))
+      ? { x: lastKnownCatWinX, y: lastKnownCatWinY }
+      : null
+    return {
+      delayed: startupDelayPending,
+      mascotPosition: pos,
+    }
+  })
+
   function applySettingsPipeline(nextSettings) {
     const prevSettings = settings || {}
     const allKeys = new Set([...Object.keys(prevSettings), ...Object.keys(nextSettings)])
@@ -4151,7 +4245,7 @@ function registerIpcHandlers() {
 
     const moveGate = moveQueue.acceptIncomingMove({
       isParked,
-      hidden: effectivePauseState(),
+      hidden: effectivePauseState() || startupDelayPending,
       isStayPut,
       moveX: x,
       moveY: y,
@@ -4250,7 +4344,7 @@ function registerIpcHandlers() {
   })
 
   async function applyWindowMode(mode, args) {
-    if (shouldBlockWindowMoveWhileParked({ isParked, hidden: effectivePauseState() })) {
+    if (shouldBlockWindowMoveWhileParked({ isParked, hidden: effectivePauseState() || startupDelayPending })) {
       console.log(`[main] window:mode ignored: parked (mode=${mode})`)
       return { applied: false, blockedByPark: true }
     }

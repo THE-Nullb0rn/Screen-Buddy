@@ -97,6 +97,7 @@ contextBridge.exposeInMainWorld('api', {
   getCursorOffset: () => safeInvoke('mascot:get-cursor-offset'),
   notifyCallWalkState: (callId) => safeSend('mascot:call-state', callId),
   getDisplayGeometry: () => safeInvoke('display:get-geometry'),
+  getStartupDelayState: () => safeInvoke('startup:get-delay-state'),
   getIpcStats: () => ({
     received: { ...ipcReceiveCounts },
     sent: { ...ipcSendCounts },
@@ -182,6 +183,7 @@ contextBridge.exposeInMainWorld('api', {
       'mascot:call',
       'mascot:call-cancel',
       'display:changed',
+      'startup:delay-state',
       'shortcuts:status-updated',
       'platform:capabilities-updated',
       'settings:select-tab',

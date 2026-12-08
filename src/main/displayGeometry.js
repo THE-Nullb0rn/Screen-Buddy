@@ -304,6 +304,126 @@ function computeBubblePosition(display, catWinX, catWinY, bubbleW, bubbleH, mode
   }
 }
 
+/**
+ * Return true when an Electron Display has usable positive bounds/workArea.
+ *
+ * @param {object|null|undefined} display
+ * @returns {boolean}
+ */
+function isValidDisplay(display) {
+  if (!display || typeof display !== 'object') return false
+  const rect = display.workArea || display.bounds
+  return Boolean(
+    rect &&
+    Number.isFinite(rect.x) &&
+    Number.isFinite(rect.y) &&
+    Number.isFinite(rect.width) &&
+    rect.width > 0 &&
+    Number.isFinite(rect.height) &&
+    rect.height > 0
+  )
+}
+
+/**
+ * Resolve the initial or resumed overlay window position against connected displays.
+ * Falls back cleanly to default dock floor-right when saved position is missing/invalid,
+ * clamps offscreen positions onto the nearest connected display, and handles unready/empty displays.
+ *
+ * @param {{
+ *   displays?: Array<object>,
+ *   primaryDisplay?: object|null,
+ *   savedPosition?: { x?: number, y?: number }|null,
+ *   winWidth?: number,
+ *   winHeight?: number,
+ * }} [options]
+ * @returns {{
+ *   ready: boolean,
+ *   usedFallback: boolean,
+ *   reason: string,
+ *   x: number,
+ *   y: number,
+ *   catX: number,
+ *   catY: number,
+ *   display: object|null,
+ * }}
+ */
+function resolveOverlayWindowPosition({
+  displays = [],
+  primaryDisplay = null,
+  savedPosition = null,
+  winWidth = NORMAL_WIN_W,
+  winHeight = NORMAL_WIN_H,
+} = {}) {
+  const validDisplays = Array.isArray(displays) ? displays.filter(isValidDisplay) : []
+  const fallbackPrimary = isValidDisplay(primaryDisplay) ? primaryDisplay : (validDisplays[0] || null)
+  const effectiveDisplays = validDisplays.length > 0 ? validDisplays : (fallbackPrimary ? [fallbackPrimary] : [])
+  const hasSaved = Boolean(
+    savedPosition &&
+    typeof savedPosition === 'object' &&
+    Number.isFinite(savedPosition.x) &&
+    Number.isFinite(savedPosition.y)
+  )
+
+  if (effectiveDisplays.length === 0) {
+    if (hasSaved) {
+      const rx = Math.round(savedPosition.x)
+      const ry = Math.round(savedPosition.y)
+      return {
+        ready: false,
+        usedFallback: true,
+        reason: 'no-displays',
+        x: rx,
+        y: ry,
+        catX: Math.round(rx + NORMAL_CAT_CX),
+        catY: Math.round(ry + NORMAL_CAT_CY),
+        display: null,
+      }
+    }
+    const def = getDefaultMascotPosition(null)
+    return {
+      ready: false,
+      usedFallback: true,
+      reason: 'no-displays-default',
+      x: def.x,
+      y: def.y,
+      catX: def.catX,
+      catY: def.catY,
+      display: null,
+    }
+  }
+
+  if (!hasSaved) {
+    const targetPrimary = fallbackPrimary || effectiveDisplays[0]
+    const def = getDefaultMascotPosition(targetPrimary)
+    return {
+      ready: true,
+      usedFallback: false,
+      reason: 'default',
+      x: def.x,
+      y: def.y,
+      catX: def.catX,
+      catY: def.catY,
+      display: targetPrimary,
+    }
+  }
+
+  const rawX = Math.round(savedPosition.x)
+  const rawY = Math.round(savedPosition.y)
+  const clamped = clampWindowPosition(effectiveDisplays, rawX, rawY, winWidth, winHeight)
+  const wasClamped = clamped.x !== rawX || clamped.y !== rawY
+
+  return {
+    ready: true,
+    usedFallback: false,
+    reason: wasClamped ? 'clamped' : 'saved',
+    x: clamped.x,
+    y: clamped.y,
+    catX: Math.round(clamped.x + NORMAL_CAT_CX),
+    catY: Math.round(clamped.y + NORMAL_CAT_CY),
+    display: clamped.display,
+  }
+}
+
 module.exports = {
   NORMAL_WIN_W,
   NORMAL_WIN_H,
@@ -318,10 +438,12 @@ module.exports = {
   TREATMENT_CAT_CX,
   TREATMENT_CAT_CY,
   NORMAL_VISIBLE_TOP_IN_WIN,
+  isValidDisplay,
   getDisplayForPoint,
   getDisplayCatGeometry,
   getDefaultMascotPosition,
   clampWindowPosition,
   clampCatCenterPosition,
+  resolveOverlayWindowPosition,
   computeBubblePosition,
 }

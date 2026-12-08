@@ -60,12 +60,15 @@ export default function App() {
   const [systemSuspended, setSystemSuspended] = useState(false)
   const [screenLocked, setScreenLocked] = useState(false)
   const powerSuspended = Boolean(systemSuspended || screenLocked)
+  // Startup delay (--autostart with delayStartup enabled) holds off cat activity until shown
+  const [startupDelayed, setStartupDelayed] = useState(false)
   // Stay put mode (runtime-only, stops autonomous walking)
   const [stayPut, setStayPut] = useState(false)
 
   const { autoPaused, stayPut: effectiveStayPut } = computeEffectivePauseState({
     fullscreenAutoPause,
     powerSuspended,
+    startupDelayed,
     isStayPut: stayPut,
   })
 
@@ -451,16 +454,46 @@ export default function App() {
 
   // ── Load settings from main process on mount ──────────────────────────────
   useEffect(() => {
-    window.api.getSettings().then((s) => {
+    let active = true
+    Promise.all([
+      window.api.getSettings(),
+      window.api?.getStartupDelayState?.().catch(() => null),
+    ]).then(([s, delayState]) => {
+      if (!active) return
+      if (delayState && typeof delayState === 'object') {
+        setStartupDelayed(Boolean(delayState.delayed))
+        if (
+          delayState.mascotPosition &&
+          Number.isFinite(delayState.mascotPosition.x) &&
+          Number.isFinite(delayState.mascotPosition.y)
+        ) {
+          s = { ...s, mascotPosition: delayState.mascotPosition }
+        }
+      }
       setSettingsState(s)
     })
     window.api?.getFastTimings?.().then((val) => {
       if (val) setFastTimings(true)
     }).catch(() => {})
-    const off = window.api.on('settings:updated', (s) => {
+    const offSettings = window.api.on('settings:updated', (s) => {
       setSettingsState(s)
     })
-    return off
+    const offStartupDelay = window.api?.on?.('startup:delay-state', (payload) => {
+      if (!payload || typeof payload !== 'object') return
+      if (
+        payload.mascotPosition &&
+        Number.isFinite(payload.mascotPosition.x) &&
+        Number.isFinite(payload.mascotPosition.y)
+      ) {
+        setSettingsState((prev) => (prev ? { ...prev, mascotPosition: payload.mascotPosition } : prev))
+      }
+      setStartupDelayed(Boolean(payload.delayed))
+    })
+    return () => {
+      active = false
+      offSettings?.()
+      offStartupDelay?.()
+    }
   }, [])
 
   // ── Pomodoro / Stopwatch Controls ─────────────────────────────────────────
@@ -1294,7 +1327,7 @@ export default function App() {
   // ── Render ────────────────────────────────────────────────────────────────
   return (
     <>
-      {settings && <Mascot
+      {settings && !startupDelayed && <Mascot
         settings={settings}
         reminderState={reminderState}
         reminderType={reminderType}

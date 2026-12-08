@@ -363,8 +363,67 @@ function isFastTimingsEnv({ isPackaged = false, env = process.env } = {}) {
   return env?.SCREEN_BUDDY_FAST_TIMINGS === '1'
 }
 
+const DEFAULT_STARTUP_DELAY_MS = 10000
+const MAX_DEV_STARTUP_DELAY_MS = 60000
+
+/**
+ * Determine how long to defer showing the overlay window on `--autostart`.
+ * Uses `DEFAULT_STARTUP_DELAY_MS` (10s) in production, with a dev-only
+ * `SCREEN_BUDDY_STARTUP_DELAY_MS` override when `!isPackaged`.
+ *
+ * @param {{
+ *   isAutostart?: boolean,
+ *   delayStartup?: boolean,
+ *   isPackaged?: boolean,
+ *   env?: object,
+ * }} [options]
+ * @returns {number}
+ */
+function resolveStartupDelayMs({
+  isAutostart = false,
+  delayStartup = false,
+  isPackaged = true,
+  env = process.env,
+} = {}) {
+  if (!isAutostart || !delayStartup) return 0
+  if (!isPackaged && env && env.SCREEN_BUDDY_STARTUP_DELAY_MS !== undefined && env.SCREEN_BUDDY_STARTUP_DELAY_MS !== '') {
+    const parsed = Number(env.SCREEN_BUDDY_STARTUP_DELAY_MS)
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Math.min(MAX_DEV_STARTUP_DELAY_MS, Math.round(parsed))
+    }
+  }
+  return DEFAULT_STARTUP_DELAY_MS
+}
+
+/**
+ * Decide whether the overlay window should be shown now when the startup delay finishes.
+ *
+ * @param {{
+ *   isShuttingDown?: boolean,
+ *   isQuitting?: boolean,
+ *   windowAlive?: boolean,
+ *   isHiddenByState?: boolean,
+ * }} [state]
+ * @returns {{ shouldShow: boolean, reason: string }}
+ */
+function evaluateDelayedShowAction({
+  isShuttingDown = false,
+  isQuitting = false,
+  windowAlive = false,
+  isHiddenByState = false,
+} = {}) {
+  if (isShuttingDown || isQuitting || !windowAlive) {
+    return { shouldShow: false, reason: 'unavailable' }
+  }
+  if (isHiddenByState) {
+    return { shouldShow: false, reason: 'hidden_state_parked' }
+  }
+  return { shouldShow: true, reason: 'ready' }
+}
+
 module.exports = {
   SPECIAL_PARK_WORKSPACE,
+  DEFAULT_STARTUP_DELAY_MS,
   hasQuitFlag,
   formatLinuxQuitCommand,
   createHiddenStateTracker,
@@ -374,4 +433,6 @@ module.exports = {
   evaluateStayPutMoveGate,
   createDropFallQueueManager,
   isFastTimingsEnv,
+  resolveStartupDelayMs,
+  evaluateDelayedShowAction,
 }
