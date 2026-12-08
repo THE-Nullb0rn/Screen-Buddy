@@ -11,7 +11,9 @@ const GITHUB_API_LATEST_URL = `https://api.github.com/repos/${REPO_OWNER}/${REPO
 const USER_AGENT = `${REPO_NAME}-Updater`
 
 const INITIAL_CHECK_DELAY_MS = 30 * 1000
-const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
+const CHECK_INTERVAL_MS = 60 * 60 * 1000
+const CHECK_JITTER_MS = 5 * 60 * 1000
+const RESUME_ONLINE_DEBOUNCE_MS = 10 * 60 * 1000
 const MAX_BACKOFF_MS = 24 * 60 * 60 * 1000
 const CHECK_ATTEMPT_TIMEOUT_MS = 20 * 1000
 const RETRY_DELAY_MS = 2 * 1000
@@ -53,8 +55,13 @@ function _clearTestOverrides() {
   autoCheckEnabled = true
   settingsGetter = null
   onCheckPersistedFn = null
+  onVersionNotifiedFn = null
   onBeforeInstallQuitFn = null
   lastDownloadedInfo = null
+  lastAutomaticCheckAt = 0
+  lastGithubEtag = null
+  lastGithubRelease = null
+  lastNotifiedVersion = null
 }
 
 function getAppVersion() {
@@ -371,7 +378,12 @@ let lastDownloadedInfo = null
 let stateBroadcastFn = null
 let settingsGetter = null
 let onCheckPersistedFn = null
+let onVersionNotifiedFn = null
 let onBeforeInstallQuitFn = null
+let lastAutomaticCheckAt = 0
+let lastGithubEtag = null
+let lastGithubRelease = null
+let lastNotifiedVersion = null
 let autoUpdaterInstance = null
 let autoUpdaterHooksInstalled = false
 let inFlightCheckPromise = null
@@ -418,14 +430,168 @@ function getUpdateState() {
   return { ...ensureInitializedState() }
 }
 
+function getKnownNotifiedVersion() {
+  if (lastNotifiedVersion) return lastNotifiedVersion
+  const settings = typeof settingsGetter === 'function' ? settingsGetter() : null
+  return settings?.notifiedUpdateVersion ? normalizeVersion(settings.notifiedUpdateVersion) : null
+}
+
+/**
+ * Determine whether an update notification toast should fire for `version`.
+ *
+ * @param {{ status?: string, version?: string|null, currentVersion?: string|null, notifiedVersion?: string|null }} [params]
+ * @returns {boolean}
+ */
+function shouldNotifyForUpdate({ status, version, currentVersion, notifiedVersion } = {}) {
+  if (status !== 'available') return false
+  const cleanLatest = normalizeVersion(version)
+  if (!cleanLatest) return false
+  const cleanCurrent = normalizeVersion(currentVersion)
+  if (cleanCurrent && compareSemver(cleanLatest, cleanCurrent) <= 0) return false
+  const cleanNotified = normalizeVersion(notifiedVersion)
+  if (cleanNotified && cleanLatest === cleanNotified) return false
+  return true
+}
+
+/**
+ * Resolve updater scheduling intervals (with dev-only env overrides ignored in packaged builds).
+ *
+ * @param {{
+ *   isPackaged?: boolean,
+ *   env?: object,
+ *   initialDelayOverride?: number,
+ *   intervalOverride?: number,
+ *   jitterOverride?: number,
+ *   resumeDebounceOverride?: number,
+ * }} [options]
+ * @returns {{ initialDelayMs: number, intervalMs: number, jitterMs: number, resumeDebounceMs: number }}
+ */
+function resolveUpdateTimingConfig({
+  isPackaged = isAppPackaged(),
+  env = process.env,
+  initialDelayOverride,
+  intervalOverride,
+  jitterOverride,
+  resumeDebounceOverride,
+} = {}) {
+  let initialDelayMs = INITIAL_CHECK_DELAY_MS
+  let intervalMs = CHECK_INTERVAL_MS
+  let jitterMs = CHECK_JITTER_MS
+  let resumeDebounceMs = RESUME_ONLINE_DEBOUNCE_MS
+
+  if (!isPackaged && env) {
+    const rawInterval = Number(env.SCREEN_BUDDY_UPDATE_INTERVAL_MS)
+    if (Number.isFinite(rawInterval) && rawInterval >= 50) {
+      intervalMs = Math.round(rawInterval)
+      initialDelayMs = Math.min(INITIAL_CHECK_DELAY_MS, Math.max(50, Math.round(intervalMs / 2)))
+      jitterMs = Math.min(CHECK_JITTER_MS, Math.round(intervalMs * 0.1))
+      resumeDebounceMs = Math.min(RESUME_ONLINE_DEBOUNCE_MS, intervalMs)
+    }
+    const rawInitial = Number(env.SCREEN_BUDDY_UPDATE_INITIAL_DELAY_MS)
+    if (Number.isFinite(rawInitial) && rawInitial >= 50) {
+      initialDelayMs = Math.round(rawInitial)
+    }
+    const rawDebounce = Number(env.SCREEN_BUDDY_UPDATE_RESUME_DEBOUNCE_MS)
+    if (Number.isFinite(rawDebounce) && rawDebounce >= 0) {
+      resumeDebounceMs = Math.round(rawDebounce)
+    }
+  }
+
+  if (initialDelayOverride !== undefined) initialDelayMs = initialDelayOverride
+  if (intervalOverride !== undefined) intervalMs = intervalOverride
+  if (jitterOverride !== undefined) jitterMs = jitterOverride
+  if (resumeDebounceOverride !== undefined) resumeDebounceMs = resumeDebounceOverride
+
+  return { initialDelayMs, intervalMs, jitterMs, resumeDebounceMs }
+}
+
+/**
+ * Compute next periodic update check delay with exponential backoff and +/- jitter.
+ *
+ * @param {{
+ *   intervalMs?: number,
+ *   jitterMs?: number,
+ *   consecutiveFailures?: number,
+ *   lastAutomaticNetworkError?: boolean,
+ *   maxBackoffMs?: number,
+ *   randomFn?: () => number,
+ * }} [options]
+ * @returns {number}
+ */
+function computePeriodicCheckDelayMs({
+  intervalMs = CHECK_INTERVAL_MS,
+  jitterMs = CHECK_JITTER_MS,
+  consecutiveFailures: failures = 0,
+  lastAutomaticNetworkError: netErr = false,
+  maxBackoffMs = MAX_BACKOFF_MS,
+  randomFn = Math.random,
+} = {}) {
+  const backoffMultiplier = (!netErr && failures > 0)
+    ? Math.pow(2, Math.min(failures - 1, 2))
+    : 1
+  const baseMs = Math.min(intervalMs * backoffMultiplier, maxBackoffMs)
+  const safeJitter = Number.isFinite(jitterMs) && jitterMs > 0 ? jitterMs : 0
+  if (safeJitter === 0) return Math.max(50, Math.round(baseMs))
+  const r = typeof randomFn === 'function' ? randomFn() : 0.5
+  const offset = Math.round((Math.max(0, Math.min(1, r)) * 2 - 1) * safeJitter)
+  return Math.max(50, Math.round(baseMs + offset))
+}
+
+/**
+ * Decide whether an automatic resume/network-back update check should run now.
+ *
+ * @param {{
+ *   autoCheckEnabled?: boolean,
+ *   isQuitting?: boolean,
+ *   status?: string,
+ *   nowMs?: number,
+ *   lastAutomaticCheckAt?: number,
+ *   minIntervalMs?: number,
+ *   lastAutomaticNetworkError?: boolean,
+ * }} [params]
+ * @returns {{ shouldCheck: boolean, reason: string }}
+ */
+function evaluateResumeOrOnlineCheck({
+  autoCheckEnabled: autoEnabled = true,
+  isQuitting = false,
+  status = 'idle',
+  nowMs = Date.now(),
+  lastAutomaticCheckAt: lastCheckAt = 0,
+  minIntervalMs = RESUME_ONLINE_DEBOUNCE_MS,
+  lastAutomaticNetworkError: hadNetErr = false,
+} = {}) {
+  if (isQuitting || !autoEnabled) {
+    return { shouldCheck: false, reason: 'disabled' }
+  }
+  if (status === 'downloading' || status === 'ready' || status === 'checking') {
+    return { shouldCheck: false, reason: 'busy_or_ready' }
+  }
+  if (!hadNetErr && lastCheckAt > 0 && minIntervalMs > 0 && (nowMs - lastCheckAt) < minIntervalMs) {
+    return { shouldCheck: false, reason: 'debounced' }
+  }
+  return { shouldCheck: true, reason: hadNetErr ? 'recover_network_error' : 'ready' }
+}
+
 function setUpdateState(patch) {
   const prev = ensureInitializedState()
+  const currentVersion = normalizeVersion(getAppVersion())
   const next = {
     ...prev,
     ...patch,
-    currentVersion: normalizeVersion(getAppVersion()),
+    currentVersion,
   }
   next.error = next.status === 'error' ? (next.reason || next.error || 'Update error') : null
+
+  if (next.status === 'available' && next.version) {
+    next.alreadyNotified = !shouldNotifyForUpdate({
+      status: next.status,
+      version: next.version,
+      currentVersion,
+      notifiedVersion: getKnownNotifiedVersion(),
+    })
+  } else {
+    delete next.alreadyNotified
+  }
 
   if (next.status === 'ready') {
     next.restartHint = patch.restartHint !== undefined
@@ -451,12 +617,13 @@ function setUpdateState(patch) {
 }
 
 /**
- * Fetch JSON via Node HTTPS with User-Agent + signal (used only on dev builds & Linux .deb/.rpm).
+ * Fetch JSON via Node HTTPS with User-Agent + optional headers + signal (used on dev builds & Linux .deb/.rpm).
+ * Supports conditional requests (`If-None-Match`) returning `{ statusCode: 304, data: null, etag }`.
  * @param {string} url
- * @param {{ signal?: AbortSignal }} [options]
- * @returns {Promise<{ statusCode: number, data: any }>}
+ * @param {{ signal?: AbortSignal, headers?: Record<string, string> }} [options]
+ * @returns {Promise<{ statusCode: number, data: any, etag: string|null, headers: Record<string, any> }>}
  */
-function fetchJson(url, { signal } = {}) {
+function fetchJson(url, { signal, headers = {} } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       const err = new Error('Request aborted')
@@ -471,14 +638,30 @@ function fetchJson(url, { signal } = {}) {
         headers: {
           'User-Agent': USER_AGENT,
           Accept: 'application/vnd.github+json',
+          ...headers,
         },
       },
       (res) => {
+        const statusCode = res.statusCode || 0
+        const etag = typeof res.headers?.etag === 'string' ? res.headers.etag : null
         let body = ''
         res.on('data', (chunk) => { body += chunk })
         res.on('end', () => {
+          if (statusCode === 304) {
+            return resolve({
+              statusCode: 304,
+              data: null,
+              etag: etag || headers['If-None-Match'] || null,
+              headers: res.headers || {},
+            })
+          }
           try {
-            resolve({ statusCode: res.statusCode || 0, data: JSON.parse(body || '{}') })
+            resolve({
+              statusCode,
+              data: JSON.parse(body || '{}'),
+              etag,
+              headers: res.headers || {},
+            })
           } catch (err) {
             reject(new Error(`Invalid response: ${err.message}`))
           }
@@ -872,13 +1055,51 @@ async function doGithubApiCheck(mode, signal, thisAttemptId, thisGen) {
   }
 
   const fetcher = _testOverrides.fetchJson || fetchJson
-  const { statusCode, data } = await fetcher(GITHUB_API_LATEST_URL, { signal })
+  const reqHeaders = lastGithubEtag ? { 'If-None-Match': lastGithubEtag } : {}
+  const response = await fetcher(GITHUB_API_LATEST_URL, { signal, headers: reqHeaders })
+  const statusCode = response?.statusCode || 0
+  const data = response?.data || {}
 
   if (thisGen !== checkGeneration || activeAttemptId !== thisAttemptId) {
     return 'ignored'
   }
 
+  if (statusCode === 304) {
+    lastGithubEtag = response?.etag || lastGithubEtag
+    consecutiveFailures = 0
+    if (typeof onCheckPersistedFn === 'function') onCheckPersistedFn(now)
+    const cached = lastGithubRelease
+    if (cached && cached.version && compareSemver(cached.version, currentVersion) > 0) {
+      setUpdateState({
+        status: 'available',
+        version: cached.version,
+        notes: cached.notes,
+        percent: null,
+        bytesPerSecond: null,
+        reason: mode.reason,
+        canSelfUpdate: false,
+        devBuild: Boolean(mode.devBuild),
+        htmlUrl: cached.htmlUrl || buildReleaseUrl(cached.version),
+        lastCheckedAt: now,
+      })
+      return 'available'
+    }
+    setUpdateState({
+      status: mode.devBuild ? 'dev' : 'up-to-date',
+      version: currentVersion,
+      notes: null,
+      reason: mode.devBuild ? mode.reason : null,
+      canSelfUpdate: false,
+      devBuild: Boolean(mode.devBuild),
+      htmlUrl: RELEASES_PAGE_URL,
+      lastCheckedAt: now,
+    })
+    return 'up-to-date'
+  }
+
   if (statusCode === 404) {
+    lastGithubEtag = null
+    lastGithubRelease = null
     consecutiveFailures = 0
     if (typeof onCheckPersistedFn === 'function') onCheckPersistedFn(now)
     setUpdateState({
@@ -909,6 +1130,10 @@ async function doGithubApiCheck(mode, signal, thisAttemptId, thisGen) {
   const latestVersion = normalizeVersion(data.tag_name || data.name || '')
   const notes = formatReleaseNotes(data.body)
   const htmlUrl = data.html_url || buildReleaseUrl(latestVersion)
+  if (response?.etag) {
+    lastGithubEtag = response.etag
+  }
+  lastGithubRelease = latestVersion ? { version: latestVersion, notes, htmlUrl } : null
   consecutiveFailures = 0
   if (typeof onCheckPersistedFn === 'function') onCheckPersistedFn(now)
 
@@ -1195,6 +1420,10 @@ function checkForUpdates(options = {}) {
     source = options?.manual ? 'manual' : (options?.manual === false ? 'startup' : 'manual')
   }
 
+  if (source !== 'manual') {
+    lastAutomaticCheckAt = Date.now()
+  }
+
   inFlightCheckPromise = runCheckFlow(source).finally(() => {
     inFlightCheckPromise = null
   })
@@ -1356,20 +1585,64 @@ function detachPowerMonitorListeners() {
   powerUnlockHandler = null
 }
 
+function triggerResumeOrOnlineCheck(eventSource = 'online') {
+  const cur = ensureInitializedState()
+  const timing = resolveUpdateTimingConfig({
+    isPackaged: isAppPackaged(),
+    env: process.env,
+    resumeDebounceOverride: _testOverrides.resumeDebounceMs,
+  })
+  const decision = evaluateResumeOrOnlineCheck({
+    autoCheckEnabled: isAutoCheckEnabled(),
+    isQuitting: isQuittingUpdater,
+    status: cur.status,
+    nowMs: Date.now(),
+    lastAutomaticCheckAt,
+    minIntervalMs: timing.resumeDebounceMs,
+    lastAutomaticNetworkError,
+  })
+  if (!decision.shouldCheck) {
+    return null
+  }
+  return checkForUpdates({ manual: false, source: eventSource })
+}
+
+function notifyNetworkOnline() {
+  return triggerResumeOrOnlineCheck('online')
+}
+
+function markUpdateVersionNotified(version) {
+  const clean = normalizeVersion(version)
+  if (!clean) return
+  lastNotifiedVersion = clean
+  if (typeof onVersionNotifiedFn === 'function') {
+    try {
+      onVersionNotifiedFn(clean)
+    } catch (_) {
+      /* ignore */
+    }
+  }
+  if (updateState && updateState.status === 'available' && normalizeVersion(updateState.version) === clean) {
+    updateState = { ...updateState, alreadyNotified: true }
+  }
+}
+
 function attachPowerMonitorListeners() {
   detachPowerMonitorListeners()
   const pm = _testOverrides.powerMonitor !== undefined ? _testOverrides.powerMonitor : electronPowerMonitor
   if (!pm || typeof pm.on !== 'function') return
 
-  const triggerOnlineCheck = () => {
-    if (isQuittingUpdater || !isAutoCheckEnabled() || !lastAutomaticNetworkError) return
-    const cur = ensureInitializedState()
-    if (cur.status === 'downloading' || cur.status === 'ready') return
-    checkForUpdates({ manual: false, source: 'online' })
+  const onResume = () => {
+    triggerResumeOrOnlineCheck('online')
   }
 
-  powerResumeHandler = triggerOnlineCheck
-  powerUnlockHandler = triggerOnlineCheck
+  const onUnlock = () => {
+    if (!lastAutomaticNetworkError) return
+    triggerResumeOrOnlineCheck('online')
+  }
+
+  powerResumeHandler = onResume
+  powerUnlockHandler = onUnlock
   attachedPowerMonitor = pm
   pm.on('resume', powerResumeHandler)
   pm.on('unlock-screen', powerUnlockHandler)
@@ -1500,12 +1773,20 @@ function scheduleNextPeriodicCheck() {
   if (isQuittingUpdater || !isAutoCheckEnabled()) return
   if (networkRetryTimer) return
 
-  const backoffMultiplier = (!lastAutomaticNetworkError && consecutiveFailures > 0)
-    ? Math.pow(2, Math.min(consecutiveFailures - 1, 2))
-    : 1
-  const delayMs = _testOverrides.periodicCheckDelayMs !== undefined
-    ? _testOverrides.periodicCheckDelayMs
-    : Math.min(CHECK_INTERVAL_MS * backoffMultiplier, MAX_BACKOFF_MS)
+  const timing = resolveUpdateTimingConfig({
+    isPackaged: isAppPackaged(),
+    env: process.env,
+    intervalOverride: _testOverrides.periodicCheckDelayMs,
+    jitterOverride: _testOverrides.periodicCheckDelayMs !== undefined ? (_testOverrides.jitterMs ?? 0) : _testOverrides.jitterMs,
+  })
+  const delayMs = computePeriodicCheckDelayMs({
+    intervalMs: timing.intervalMs,
+    jitterMs: timing.jitterMs,
+    consecutiveFailures,
+    lastAutomaticNetworkError,
+    maxBackoffMs: MAX_BACKOFF_MS,
+    randomFn: _testOverrides.randomFn || Math.random,
+  })
 
   periodicCheckTimer = setTimeout(async () => {
     periodicCheckTimer = null
@@ -1527,9 +1808,12 @@ function scheduleStartupCheck() {
   }
   if (isQuittingUpdater || !isAutoCheckEnabled()) return
 
-  const delayMs = _testOverrides.initialCheckDelayMs !== undefined
-    ? _testOverrides.initialCheckDelayMs
-    : INITIAL_CHECK_DELAY_MS
+  const timing = resolveUpdateTimingConfig({
+    isPackaged: isAppPackaged(),
+    env: process.env,
+    initialDelayOverride: _testOverrides.initialCheckDelayMs,
+  })
+  const delayMs = timing.initialDelayMs
 
   initialCheckTimer = setTimeout(async () => {
     initialCheckTimer = null
@@ -1545,21 +1829,25 @@ function scheduleStartupCheck() {
 }
 
 /**
- * Initialize background update scheduler (30s startup check, then every 6h).
- * @param {{ getSettings: () => any, broadcast: (state: any) => void, onCheckPersisted?: (ts: number) => void, onBeforeInstallQuit?: () => void }} opts
+ * Initialize background update scheduler (30s startup check, then every 1h +-5min jitter).
+ * @param {{ getSettings: () => any, broadcast: (state: any) => void, onCheckPersisted?: (ts: number) => void, onVersionNotified?: (version: string) => void, onBeforeInstallQuit?: () => void }} opts
  */
-function initUpdater({ getSettings, broadcast, onCheckPersisted, onBeforeInstallQuit }) {
+function initUpdater({ getSettings, broadcast, onCheckPersisted, onVersionNotified, onBeforeInstallQuit }) {
   settingsGetter = getSettings
   stateBroadcastFn = broadcast
   onCheckPersistedFn = onCheckPersisted
+  onVersionNotifiedFn = onVersionNotified || null
   onBeforeInstallQuitFn = onBeforeInstallQuit || null
   updaterInitialized = true
+  const initialSettings = typeof settingsGetter === 'function' ? settingsGetter() : null
+  if (initialSettings?.notifiedUpdateVersion) {
+    lastNotifiedVersion = normalizeVersion(initialSettings.notifiedUpdateVersion)
+  }
   ensureInitializedState()
   clearSchedulerTimers()
   attachPowerMonitorListeners()
 
-  const settings = typeof settingsGetter === 'function' ? settingsGetter() : null
-  autoCheckEnabled = settings?.autoCheckUpdates !== false
+  autoCheckEnabled = initialSettings?.autoCheckUpdates !== false
   if (autoCheckEnabled) {
     scheduleStartupCheck()
   }
@@ -1654,6 +1942,10 @@ function _getSchedulerTimersForTest() {
 }
 
 module.exports = {
+  INITIAL_CHECK_DELAY_MS,
+  CHECK_INTERVAL_MS,
+  CHECK_JITTER_MS,
+  RESUME_ONLINE_DEBOUNCE_MS,
   checkForUpdates,
   downloadUpdate,
   installUpdate,
@@ -1662,11 +1954,17 @@ module.exports = {
   initUpdater,
   notifyUpdaterSettingsChanged,
   notifyUpdaterSettingsOpened,
+  notifyNetworkOnline,
+  markUpdateVersionNotified,
   cleanupUpdater,
   compareSemver,
   normalizeVersion,
   formatReleaseNotes,
   resolveUpdateMode,
+  resolveUpdateTimingConfig,
+  computePeriodicCheckDelayMs,
+  evaluateResumeOrOnlineCheck,
+  shouldNotifyForUpdate,
   classifyUpdaterError,
   buildRestartHint,
   _setTestOverrides,

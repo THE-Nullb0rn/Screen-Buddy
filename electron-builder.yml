@@ -66,6 +66,7 @@ linux:
         - x64
   category: Utility
   executableName: screen-buddy
+  syncDesktopName: true
   icon: build/icons
   desktop:
     entry:

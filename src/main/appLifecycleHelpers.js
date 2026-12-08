@@ -421,6 +421,135 @@ function evaluateDelayedShowAction({
   return { shouldShow: true, reason: 'ready' }
 }
 
+/**
+ * Track renderer walk state vs native window position to detect walk-in-place divergence
+ * and rate-limit dropped-move and watchdog logs to once per minute.
+ *
+ * @param {{ stallThresholdMs?: number, logCooldownMs?: number }} [options]
+ */
+function createMoveWatchdog({ stallThresholdMs = 2000, logCooldownMs = 60000 } = {}) {
+  let lastDropReason = null
+  let lastDropAt = 0
+  let lastDropTarget = null
+  let lastDropLogAt = 0
+
+  let lastNativeX = null
+  let lastNativeY = null
+  let lastNativeChangedAt = 0
+
+  let rendererWalk = { walking: false, x: null, y: null, catCx: 80, catCy: 30, at: 0 }
+  let lastTargetWinX = null
+  let stalledSince = null
+  let lastWatchdogLogAt = 0
+
+  return {
+    recordDrop(reason, target = null, nowMs = Date.now()) {
+      lastDropReason = reason || 'unknown'
+      lastDropAt = nowMs
+      lastDropTarget = target ? { ...target } : null
+      const shouldLog = lastDropLogAt === 0 || (nowMs - lastDropLogAt >= logCooldownMs)
+      if (shouldLog) {
+        lastDropLogAt = nowMs
+      }
+      return { shouldLog, reason: lastDropReason, at: lastDropAt }
+    },
+    recordNativePosition(wx, wy, nowMs = Date.now()) {
+      if (!Number.isFinite(wx) || !Number.isFinite(wy)) return
+      const rx = Math.round(wx)
+      const ry = Math.round(wy)
+      if (lastNativeX === null || lastNativeY === null || rx !== lastNativeX || ry !== lastNativeY) {
+        lastNativeX = rx
+        lastNativeY = ry
+        lastNativeChangedAt = nowMs
+        stalledSince = null
+      }
+    },
+    recordRendererWalkState({ x, y, walking, catCx = 80, catCy = 30, nowMs = Date.now() } = {}) {
+      const isWalking = Boolean(walking)
+      const hasCoords = Number.isFinite(x) && Number.isFinite(y)
+      rendererWalk = {
+        walking: isWalking,
+        x: hasCoords ? Math.round(x) : null,
+        y: hasCoords ? Math.round(y) : null,
+        catCx,
+        catCy,
+        at: nowMs,
+      }
+      if (!isWalking || !hasCoords) {
+        stalledSince = null
+        lastTargetWinX = null
+        return
+      }
+      const targetWinX = Math.round(x - catCx)
+      const diverged = lastNativeX === null || Math.abs(targetWinX - lastNativeX) > 4
+      const targetChanged = lastTargetWinX !== null && targetWinX !== lastTargetWinX
+      lastTargetWinX = targetWinX
+      if (diverged || targetChanged) {
+        if (stalledSince === null) {
+          stalledSince = nowMs
+        }
+      } else {
+        stalledSince = null
+      }
+    },
+    evaluate({
+      nowMs = Date.now(),
+      isPaused = false,
+      isDragged = false,
+      isHidden = false,
+      startupDelayPending = false,
+      windowMode = 'mascot',
+    } = {}) {
+      if (!rendererWalk.walking || isPaused || isDragged || isHidden || startupDelayPending || windowMode !== 'mascot') {
+        stalledSince = null
+        return { stalled: false, shouldLog: false }
+      }
+      if (stalledSince === null || rendererWalk.x === null || rendererWalk.y === null) {
+        return { stalled: false, shouldLog: false }
+      }
+      const targetWinX = Math.round(rendererWalk.x - rendererWalk.catCx)
+      if (lastNativeX !== null && Math.abs(targetWinX - lastNativeX) <= 4) {
+        stalledSince = null
+        return { stalled: false, shouldLog: false }
+      }
+      const stallElapsed = nowMs - stalledSince
+      const nativeStillElapsed = lastNativeChangedAt > 0 ? (nowMs - lastNativeChangedAt) : stallElapsed
+      if (stallElapsed >= stallThresholdMs && nativeStillElapsed >= stallThresholdMs) {
+        const shouldLog = lastWatchdogLogAt === 0 || (nowMs - lastWatchdogLogAt >= logCooldownMs)
+        if (shouldLog) {
+          lastWatchdogLogAt = nowMs
+        }
+        stalledSince = nowMs
+        return {
+          stalled: true,
+          shouldLog,
+          stallMs: stallElapsed,
+          targetCatX: rendererWalk.x,
+          targetCatY: rendererWalk.y,
+          lastDropReason,
+          lastDropAt,
+          lastDropTarget,
+          lastNativeX,
+          lastNativeY,
+        }
+      }
+      return { stalled: false, shouldLog: false }
+    },
+    getState() {
+      return {
+        lastDropReason,
+        lastDropAt,
+        lastDropTarget,
+        lastNativeX,
+        lastNativeY,
+        lastNativeChangedAt,
+        rendererWalk: { ...rendererWalk },
+        stalledSince,
+      }
+    },
+  }
+}
+
 module.exports = {
   SPECIAL_PARK_WORKSPACE,
   DEFAULT_STARTUP_DELAY_MS,
@@ -432,6 +561,7 @@ module.exports = {
   shouldBlockWindowMoveWhileParked,
   evaluateStayPutMoveGate,
   createDropFallQueueManager,
+  createMoveWatchdog,
   isFastTimingsEnv,
   resolveStartupDelayMs,
   evaluateDelayedShowAction,

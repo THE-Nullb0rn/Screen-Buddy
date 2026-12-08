@@ -1,5 +1,6 @@
 {
   "name": "screen-buddy",
+  "desktopName": "screen-buddy.desktop",
   "version": "0.1.7",
   "description": "A desktop cat companion for self-care reminders",
   "main": "dist-electron/main.js",

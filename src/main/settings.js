@@ -332,6 +332,7 @@ const DEFAULT_SETTINGS = {
   showTrayIcon: true,
   developerMode: false,
   lastUpdateCheck: null,
+  notifiedUpdateVersion: null,
   settingsWindowBounds: null,
 }
 
@@ -991,6 +992,15 @@ function validateSettingsUpdate(patch) {
           sanitized.lastUpdateCheck = value
         } else {
           debugLog('lastUpdateCheck', 'must be a timestamp or null')
+        }
+        break
+      }
+
+      case 'notifiedUpdateVersion': {
+        if (value === null || typeof value === 'string') {
+          sanitized.notifiedUpdateVersion = value
+        } else {
+          debugLog('notifiedUpdateVersion', 'must be a string or null')
         }
         break
       }

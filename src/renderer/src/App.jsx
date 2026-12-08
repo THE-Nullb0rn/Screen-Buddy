@@ -809,12 +809,14 @@ export default function App() {
       if (!state) return
       if (state.status === 'available' && state.version) {
         if (
+          !state.alreadyNotified &&
           settingsRef.current?.notificationsEnabled !== false &&
           settingsRef.current?.notificationCardUpdates !== false &&
           !shownUpdateVersionsRef.current.has(state.version)
         ) {
           shownUpdateVersionsRef.current.add(state.version)
           setActiveUpdateNotice({ version: state.version })
+          window.api?.updates?.markNotified?.(state.version)
         }
       } else if (
         state.status === 'downloading' ||
@@ -825,12 +827,18 @@ export default function App() {
       }
     }
 
+    const handleNetworkOnline = () => {
+      window.api?.updates?.notifyNetworkOnline?.()
+    }
+
     window.api?.updates?.getState?.().then(handleUpdaterState).catch(() => {})
     const offUpdates = window.api.on('updates:state', handleUpdaterState)
+    window.addEventListener('online', handleNetworkOnline)
 
     return () => {
       offNotifVisible()
       offUpdates()
+      window.removeEventListener('online', handleNetworkOnline)
     }
   }, [])
 

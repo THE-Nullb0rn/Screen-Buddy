@@ -397,6 +397,7 @@ export default function Mascot({
   const walkTweenRef = useRef(null)
   const liveWalkSpeedRef = useRef(1)
   const walkCyclesCompletedRef = useRef(0)
+  const lastWalkReportRef = useRef({ at: 0, walking: false })
   const handleWalkCycleFrame = useCallback((cycleFraction) => {
     if (walkTweenRef.current) {
       walkCyclesCompletedRef.current += cycleFraction
@@ -3124,6 +3125,28 @@ export default function Mascot({
           posRef.current = { x: newX, y: posRef.current.y }
           setX(newX)
         }
+      }
+      const isActivelyWalking = Boolean(walkTweenRef.current && !draggingRef.current && !dragPointerDownRef.current && !roamBlockedRef.current)
+      if (isActivelyWalking) {
+        if (!lastWalkReportRef.current.walking || now - lastWalkReportRef.current.at >= 400) {
+          lastWalkReportRef.current = { at: now, walking: true }
+          window.api?.reportWalkState?.({
+            x: Math.round(posRef.current.x),
+            y: Math.round(posRef.current.y),
+            walking: true,
+            paused: pausedRef.current,
+            dragging: draggingRef.current,
+          })
+        }
+      } else if (lastWalkReportRef.current.walking) {
+        lastWalkReportRef.current = { at: now, walking: false }
+        window.api?.reportWalkState?.({
+          x: Math.round(posRef.current.x),
+          y: Math.round(posRef.current.y),
+          walking: false,
+          paused: pausedRef.current,
+          dragging: draggingRef.current,
+        })
       }
       rafId = requestAnimationFrame(step)
     }
@@ -6088,6 +6111,7 @@ export default function Mascot({
   // During drag the window is fullscreen and the cat is positioned via CSS
   // transform, so we skip Hyprland window movement.
   useEffect(() => {
+    if (!Number.isFinite(targetX) || !Number.isFinite(targetY)) return
     const rx = Math.round(targetX)
     const ry = Math.round(targetY)
     const moveKind = (fallingRef.current || fallRafRef.current) ? 'drop_fall' : 'window_sync'
@@ -6162,7 +6186,7 @@ export default function Mascot({
         left: 0,
         top: 0,
         bottom: 'auto',
-        transform: `translate3d(${targetX - dragOriginRef.current.x}px, ${targetY - dragOriginRef.current.y}px, 0) translate(-50%, calc(-100% + ${SPRITE_HEIGHT / 2}px))`,
+        transform: `translate3d(${(Number.isFinite(targetX) ? targetX : posRef.current.x) - (Number.isFinite(dragOriginRef.current.x) ? dragOriginRef.current.x : 0)}px, ${(Number.isFinite(targetY) ? targetY : posRef.current.y) - (Number.isFinite(dragOriginRef.current.y) ? dragOriginRef.current.y : 0)}px, 0) translate(-50%, calc(-100% + ${SPRITE_HEIGHT / 2}px))`,
         transition: 'none',
       } : {
         // Normal mode: cat is centered in the 160x128 window via Mascot.css.

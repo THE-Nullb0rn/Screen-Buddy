@@ -92,10 +92,13 @@ contextBridge.exposeInMainWorld('api', {
     check: (options) => safeInvoke('updates:check', options),
     download: () => safeInvoke('updates:download'),
     install: () => safeInvoke('updates:install'),
+    markNotified: (version) => safeSend('updates:mark-notified', version),
+    notifyNetworkOnline: () => safeSend('updates:network-online'),
   },
   getMainPerfStats: () => safeInvoke('perf:get-stats'),
   getCursorOffset: () => safeInvoke('mascot:get-cursor-offset'),
   notifyCallWalkState: (callId) => safeSend('mascot:call-state', callId),
+  reportWalkState: (state) => safeSend('mascot:walk-state', state),
   getDisplayGeometry: () => safeInvoke('display:get-geometry'),
   getStartupDelayState: () => safeInvoke('startup:get-delay-state'),
   getIpcStats: () => ({

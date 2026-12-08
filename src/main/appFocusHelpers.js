@@ -7,6 +7,7 @@ const OWN_WINDOW_MARKERS = [
   'screen-buddy-overlay',
   'screen-buddy-bubbles',
   'screen-buddy-settings',
+  'io.github.the-nullb0rn.screen-buddy',
 ]
 
 /**
@@ -18,7 +19,14 @@ const OWN_WINDOW_MARKERS = [
  */
 function isOwnHyprlandWindow(winClass, rawData = '') {
   if (!winClass || !winClass.trim()) return true
-  if (winClass.trim().toLowerCase() === 'screen-buddy') return true
+  const normalized = winClass.trim().toLowerCase()
+  if (
+    normalized === 'screen-buddy' ||
+    normalized === 'screen buddy' ||
+    normalized === 'io.github.the-nullb0rn.screen-buddy'
+  ) {
+    return true
+  }
   for (const marker of OWN_WINDOW_MARKERS) {
     if (rawData.includes(marker)) return true
   }

@@ -80,6 +80,8 @@ const {
   initUpdater,
   notifyUpdaterSettingsChanged,
   notifyUpdaterSettingsOpened,
+  notifyNetworkOnline,
+  markUpdateVersionNotified,
   cleanupUpdater,
 } = require('./updater')
 const { createAppFocusClassTracker } = require('./appFocusHelpers')
@@ -93,6 +95,7 @@ const {
   isClientOffscreen,
   shouldBlockWindowMoveWhileParked,
   createDropFallQueueManager,
+  createMoveWatchdog,
   isFastTimingsEnv,
   resolveStartupDelayMs,
   evaluateDelayedShowAction,
@@ -114,6 +117,7 @@ const {
   TREATMENT_WIN_H,
   TREATMENT_CAT_CX,
   TREATMENT_CAT_CY,
+  isSentinelOrInvalidPosition,
   getDisplayForPoint,
   getDisplayCatGeometry,
   clampCatCenterPosition,
@@ -633,6 +637,11 @@ app.whenReady().then(async () => {
       saveSettings(settings)
       broadcastSafeSettings(settings)
     },
+    onVersionNotified: (version) => {
+      if (isShuttingDown || !settings) return
+      settings = { ...settings, notifiedUpdateVersion: version }
+      saveSettings(settings)
+    },
     onBeforeInstallQuit: () => {
       releaseSingleInstanceLock()
       isQuitting = true
@@ -1001,6 +1010,34 @@ app.on('before-quit', () => {
 let startupDelayPending = false
 let startupDelayTimer = null
 let isParked = false
+const moveWatchdog = createMoveWatchdog({ stallThresholdMs: 2000, logCooldownMs: 60000 })
+
+function logDroppedWindowMove(reason, x, y, extra = '') {
+  const drop = moveWatchdog.recordDrop(reason, { x, y }, Date.now())
+  if (drop.shouldLog) {
+    const rx = Number.isFinite(Number(x)) ? Math.round(Number(x)) : String(x)
+    const ry = Number.isFinite(Number(y)) ? Math.round(Number(y)) : String(y)
+    console.warn(
+      `[watchdog] window:move dropped reason=${reason} target=(${rx},${ry}) mode=${currentWindowMode} startupDelayPending=${startupDelayPending} parked=${isParked} paused=${effectivePauseState()} stayPut=${isStayPut}${extra ? ' ' + extra : ''}`
+    )
+  }
+}
+
+function resolveSafeFallbackWindowPosition(reason = 'fallback') {
+  if (
+    lastKnownCatWinX !== null &&
+    lastKnownCatWinY !== null &&
+    !isSentinelOrInvalidPosition(lastKnownCatWinX, lastKnownCatWinY).invalid
+  ) {
+    return { x: Math.round(lastKnownCatWinX), y: Math.round(lastKnownCatWinY) }
+  }
+  const saved = settings?.mascotPosition
+  if (saved && !isSentinelOrInvalidPosition(saved.x, saved.y).invalid) {
+    return { x: Math.round(saved.x), y: Math.round(saved.y) }
+  }
+  const resolved = getSavedMascotPosition(reason)
+  return { x: resolved.x, y: resolved.y }
+}
 
 function clearStartupDelayTimer() {
   if (startupDelayTimer) {
@@ -1070,10 +1107,7 @@ async function park(reason) {
   }
 
   if (!preParkSavedPos) {
-    preParkSavedPos = {
-      x: lastKnownCatWinX ?? settings?.mascotPosition?.x ?? 0,
-      y: lastKnownCatWinY ?? settings?.mascotPosition?.y ?? 0,
-    }
+    preParkSavedPos = resolveSafeFallbackWindowPosition('park-fallback')
   }
 
   const isHyprland = Boolean(process.env.HYPRLAND_INSTANCE_SIGNATURE)
@@ -3170,6 +3204,7 @@ function createOverlayWindow() {
   // positionBubbleWindow() has a valid anchor before the first cat move.
   lastKnownCatWinX = savedPosition.x
   lastKnownCatWinY = savedPosition.y
+  moveWatchdog.recordNativePosition(savedPosition.x, savedPosition.y, Date.now())
   console.log(`[main] Overlay created at saved mascot position (${savedPosition.x}, ${savedPosition.y}); lastKnownCatWin seeded to (${lastKnownCatWinX},${lastKnownCatWinY})`)
 
   clearStartupDelayTimer()
@@ -3265,18 +3300,24 @@ function setWindowBoundsSafely(win, bounds, tag = 'window') {
 }
 
 function applyOverlayWindowPosition(x, y, tag = 'mainWindow') {
-  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (!mainWindow || mainWindow.isDestroyed()) return false
+  const guard = isSentinelOrInvalidPosition(x, y)
+  if (guard.invalid) {
+    console.warn(`[display] refused invalid/sentinel window position in ${tag}: reason=${guard.reason} x=${x} y=${y}`)
+    return false
+  }
   const roundX = Math.round(x)
   const roundY = Math.round(y)
-  if (!Number.isFinite(roundX) || !Number.isFinite(roundY)) return
   try {
     if (process.platform === 'win32') {
       setWindowBoundsSafely(mainWindow, { x: roundX, y: roundY, width: currentWinW, height: currentWinH }, tag)
     } else {
       mainWindow.setPosition(roundX, roundY)
     }
+    moveWatchdog.recordNativePosition(roundX, roundY, Date.now())
+    return true
   } catch {
-    // ignore
+    return false
   }
 }
 
@@ -3354,9 +3395,14 @@ function getSavedMascotPosition(reason = 'startup') {
 
 function logDisplayMetrics(reason, currentWinX, currentWinY) {
   const displays = electronScreen.getAllDisplays()
-  const currentX = currentWinX != null ? currentWinX : (lastKnownCatWinX || 0)
-  const currentY = currentWinY != null ? currentWinY : (lastKnownCatWinY || 0)
-  const targetDisplay = getDisplayForPoint(displays, currentX + NORMAL_WIN_W / 2, currentY + NORMAL_WIN_H / 2) || electronScreen.getPrimaryDisplay()
+  const fallbackPos = (lastKnownCatWinX !== null && Number.isFinite(lastKnownCatWinX)) ? lastKnownCatWinX : null
+  const fallbackY = (lastKnownCatWinY !== null && Number.isFinite(lastKnownCatWinY)) ? lastKnownCatWinY : null
+  const primary = electronScreen.getPrimaryDisplay()
+  const primaryX = primary?.workArea?.x ?? 0
+  const primaryY = primary?.workArea?.y ?? 0
+  const currentX = currentWinX != null ? currentWinX : (fallbackPos ?? primaryX)
+  const currentY = currentWinY != null ? currentWinY : (fallbackY ?? primaryY)
+  const targetDisplay = getDisplayForPoint(displays, currentX + NORMAL_WIN_W / 2, currentY + NORMAL_WIN_H / 2) || primary
 
   for (const d of displays) {
     const dGeom = getDisplayCatGeometry(d)
@@ -3366,7 +3412,12 @@ function logDisplayMetrics(reason, currentWinX, currentWinY) {
 }
 
 function persistMascotPosition(x, y) {
-  settings = { ...settings, mascotPosition: { x, y } }
+  const guard = isSentinelOrInvalidPosition(x, y)
+  if (guard.invalid) {
+    console.warn(`[display] refused invalid/sentinel mascotPosition save: reason=${guard.reason} x=${x} y=${y}`)
+    return
+  }
+  settings = { ...settings, mascotPosition: { x: Math.round(x), y: Math.round(y) } }
   saveSettings(settings)
   console.log(`[main] Saved mascot position to settings: (${x}, ${y})`)
 }
@@ -3803,9 +3854,8 @@ function buildTrayMenu() {
 
 function getCurrentCatDisplayGeometry() {
   const displays = electronScreen.getAllDisplays()
-  const targetX = (lastKnownCatWinX !== null && Number.isFinite(lastKnownCatWinX)) ? lastKnownCatWinX : 0
-  const targetY = (lastKnownCatWinY !== null && Number.isFinite(lastKnownCatWinY)) ? lastKnownCatWinY : 0
-  const catDisplay = getDisplayForPoint(displays, targetX + NORMAL_CAT_CX, targetY + NORMAL_CAT_CY) || electronScreen.getPrimaryDisplay()
+  const anchor = resolveSafeFallbackWindowPosition('display-geometry')
+  const catDisplay = getDisplayForPoint(displays, anchor.x + NORMAL_CAT_CX, anchor.y + NORMAL_CAT_CY) || electronScreen.getPrimaryDisplay()
   return getDisplayCatGeometry(catDisplay)
 }
 
@@ -3972,12 +4022,15 @@ function registerIpcHandlers() {
     const step = moveQueue.beginFlush({
       isShuttingDown,
       isParked,
-      hidden: effectivePauseState(),
+      hidden: effectivePauseState() || startupDelayPending,
       isStayPut,
       catCenterOffsetX: NORMAL_CAT_CX,
       catCenterOffsetY: NORMAL_CAT_CY,
     })
     if (step.action === 'noop' || step.action === 'blocked') {
+      if (step.action === 'blocked') {
+        logDroppedWindowMove(`flush_${step.reason}`, null, null)
+      }
       if (isShuttingDown || step.action === 'blocked') {
         if (_moveTimer) {
           clearInterval(_moveTimer)
@@ -3991,8 +4044,9 @@ function registerIpcHandlers() {
 
     const roundX = Math.round(x)
     const roundY = Math.round(y)
-    if (!Number.isFinite(roundX) || !Number.isFinite(roundY)) {
-      console.warn(`[display] invalid flushMove coordinates: x=${x} y=${y}`)
+    const flushGuard = isSentinelOrInvalidPosition(roundX, roundY)
+    if (flushGuard.invalid) {
+      logDroppedWindowMove(`flush_${flushGuard.reason}`, x, y)
       moveQueue.endFlush()
       return
     }
@@ -4008,18 +4062,22 @@ function registerIpcHandlers() {
     }
 
     try {
-      const util = require('util')
-      const execFile = util.promisify(require('child_process').execFile)
-      await execFile('hyprctl', cmdArgs)
-      // Update the tracked cat window position so positionBubbleWindow() uses
-      // the coordinates we just confirmed to Hyprland, not a stale hyprctl query.
-      lastKnownCatWinX = Math.round(x)
-      lastKnownCatWinY = Math.round(y)
-      if (process.env.SCREEN_BUDDY_DEBUG === '1') {
-        console.log(`[catwin] flushMove updated lastKnownCatWin=(${lastKnownCatWinX},${lastKnownCatWinY})`)
+      const { stdout } = await execFile('hyprctl', cmdArgs, { timeout: 2000 })
+      if (stdout && /window not found|invalid|err/i.test(String(stdout))) {
+        logDroppedWindowMove('hyprctl_window_not_found', roundX + NORMAL_CAT_CX, roundY + NORMAL_CAT_CY, `stdout=${JSON.stringify(String(stdout).trim())}`)
+      } else {
+        // Update the tracked cat window position so positionBubbleWindow() uses
+        // the coordinates we just confirmed to Hyprland, not a stale hyprctl query.
+        lastKnownCatWinX = roundX
+        lastKnownCatWinY = roundY
+        moveWatchdog.recordNativePosition(roundX, roundY, Date.now())
+        if (process.env.SCREEN_BUDDY_DEBUG === '1') {
+          console.log(`[catwin] flushMove updated lastKnownCatWin=(${lastKnownCatWinX},${lastKnownCatWinY})`)
+        }
+        onCatWindowMoved()
       }
-      onCatWindowMoved()
     } catch (err) {
+      logDroppedWindowMove('hyprctl_exec_error', roundX + NORMAL_CAT_CX, roundY + NORMAL_CAT_CY, `err=${err?.message || err}`)
       console.error('[main] hyprctl spawn error:', err)
     } finally {
       const { hasPending } = moveQueue.endFlush()
@@ -4045,8 +4103,15 @@ function registerIpcHandlers() {
       const clients = JSON.parse(stdout)
       const matches = clients.filter((c) => {
         const title = String(c.title || '')
-        const cls = String(c.class || c.initialClass || '')
-        return title === WINDOW_TITLE || title.includes('screen-buddy') || cls.toLowerCase().includes('screen-buddy') || cls.toLowerCase().includes('electron')
+        const cls = String(c.class || c.initialClass || '').toLowerCase()
+        return (
+          title === WINDOW_TITLE ||
+          title.includes('screen-buddy') ||
+          cls.includes('screen-buddy') ||
+          cls.includes('screen buddy') ||
+          cls.includes('io.github.the-nullb0rn.screen-buddy') ||
+          cls.includes('electron')
+        )
       })
       if (!matches.length) {
         if (process.env.SCREEN_BUDDY_DEBUG === '1') {
@@ -4243,9 +4308,19 @@ function registerIpcHandlers() {
   ipcMain.on('window:move', (event, x, y) => {
     lastCatBoundsRefreshTime = 0
 
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      logDroppedWindowMove('non_finite', x, y)
+      return
+    }
+
+    if (startupDelayPending) {
+      logDroppedWindowMove('startup_delay_pending', x, y)
+      return
+    }
+
     const moveGate = moveQueue.acceptIncomingMove({
       isParked,
-      hidden: effectivePauseState() || startupDelayPending,
+      hidden: effectivePauseState(),
       isStayPut,
       moveX: x,
       moveY: y,
@@ -4255,6 +4330,7 @@ function registerIpcHandlers() {
         clearInterval(_moveTimer)
         _moveTimer = null
       }
+      logDroppedWindowMove(moveGate.reason, x, y)
       if (lastBlockedMoveReason !== moveGate.reason) {
         lastBlockedMoveReason = moveGate.reason
         const label = moveGate.reason === 'stay_put' ? 'stay put' : 'parked'
@@ -4272,11 +4348,11 @@ function registerIpcHandlers() {
       console.log(
         `[main] window:move DURING mascot reposition (blocked, currentWindowMode='${currentWindowMode}') catCenter=(${x}, ${y}) trackedSize=${currentWinW}x${currentWinH}`
       )
+      logDroppedWindowMove('reposition_in_progress', x, y)
+      return
     }
-    if (currentWindowMode === 'drag' || mascotRepositionInProgress) return
-
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      console.warn(`[display] invalid window:move coordinates: x=${x} y=${y}`)
+    if (currentWindowMode === 'drag') {
+      logDroppedWindowMove('drag_mode', x, y)
       return
     }
 
@@ -4290,45 +4366,53 @@ function registerIpcHandlers() {
       let wy
 
       if (isHypr) {
-        const { width: screenW, height: screenH } = electronScreen.getPrimaryDisplay().workAreaSize
+        const primary = electronScreen.getPrimaryDisplay()
+        const wa = primary?.workArea || { x: 0, y: 0, ...(primary?.workAreaSize || { width: 0, height: 0 }) }
+        if (!Number.isFinite(wa.width) || wa.width < currentWinW || !Number.isFinite(wa.height) || wa.height < currentWinH) {
+          logDroppedWindowMove('invalid_display_workarea', x, y, `wa=${JSON.stringify(wa)}`)
+          return
+        }
         wx = Math.round(x - NORMAL_CAT_CX)
         wy = Math.round(y - NORMAL_CAT_CY)
-        wx = Math.max(0, Math.min(wx, screenW - currentWinW))
-        const limitY = screenH - currentWinH
-        wy = Math.max(0, Math.min(wy, limitY))
-        if (Number.isFinite(wx) && Number.isFinite(wy)) {
-          const finalWx = Math.round(wx)
-          const finalWy = Math.round(wy)
-          try {
-            mainWindow?.setPosition(finalWx, finalWy)
-          } catch (posErr) {
-            console.warn('[display] mainWindow.setPosition error on Hyprland:', posErr.message)
-          }
-          moveQueue.enqueueMove(finalWx, finalWy, moveGate.dropFallApproved)
-          if (!_moveTimer) {
-            _moveTimer = setInterval(flushMove, 33) // ~30 fps
-            flushMove() // fire immediately for the first move
-          }
-        } else {
-          console.warn(`[display] invalid computed wx/wy on Hyprland: wx=${wx} wy=${wy}`)
+        wx = Math.max(wa.x, Math.min(wx, wa.x + wa.width - currentWinW))
+        wy = Math.max(wa.y, Math.min(wy, wa.y + wa.height - currentWinH))
+        const guard = isSentinelOrInvalidPosition(wx, wy)
+        if (guard.invalid) {
+          logDroppedWindowMove(guard.reason, x, y, `wx=${wx} wy=${wy}`)
+          return
+        }
+        const finalWx = Math.round(wx)
+        const finalWy = Math.round(wy)
+        try {
+          mainWindow?.setPosition(finalWx, finalWy)
+        } catch (posErr) {
+          console.warn('[display] mainWindow.setPosition error on Hyprland:', posErr.message)
+        }
+        moveQueue.enqueueMove(finalWx, finalWy, moveGate.dropFallApproved)
+        if (!_moveTimer) {
+          _moveTimer = setInterval(flushMove, 33) // ~30 fps
+          flushMove() // fire immediately for the first move
         }
       } else {
         const clamped = clampCatCenterPosition(displays, x, y, currentWinW, currentWinH, NORMAL_CAT_CX, NORMAL_CAT_CY)
         wx = clamped.winX
         wy = clamped.winY
-        if (Number.isFinite(wx) && Number.isFinite(wy)) {
-          if (process.env.SCREEN_BUDDY_DEBUG === '1' && process.env.SCREEN_BUDDY_DEBUG_MOVE === '1') {
-            console.log(`[debug:move] t=${Date.now()} cat=(${Math.round(x)},${Math.round(y)}) win=(${wx},${wy})`)
-          }
-          setWindowBoundsSafely(mainWindow, { x: wx, y: wy, width: currentWinW, height: currentWinH }, 'mainWindow-move')
-          lastKnownCatWinX = wx
-          lastKnownCatWinY = wy
-          onCatWindowMoved()
-        } else {
-          console.warn(`[display] invalid clamped window position: wx=${wx} wy=${wy}`)
+        const guard = isSentinelOrInvalidPosition(wx, wy)
+        if (guard.invalid) {
+          logDroppedWindowMove(guard.reason, x, y, `wx=${wx} wy=${wy}`)
+          return
         }
+        if (process.env.SCREEN_BUDDY_DEBUG === '1' && process.env.SCREEN_BUDDY_DEBUG_MOVE === '1') {
+          console.log(`[debug:move] t=${Date.now()} cat=(${Math.round(x)},${Math.round(y)}) win=(${wx},${wy})`)
+        }
+        setWindowBoundsSafely(mainWindow, { x: wx, y: wy, width: currentWinW, height: currentWinH }, 'mainWindow-move')
+        lastKnownCatWinX = wx
+        lastKnownCatWinY = wy
+        moveWatchdog.recordNativePosition(wx, wy, Date.now())
+        onCatWindowMoved()
       }
     } catch (err) {
+      logDroppedWindowMove('exception', x, y, `err=${err.message}`)
       console.warn(`[display] window:move error: ${err.message}`)
     }
   })
@@ -4374,8 +4458,9 @@ function registerIpcHandlers() {
       }
       // Temporarily expand to full work area so pointer events stay inside
       const displays = screen.getAllDisplays()
-      const currentX = lastKnownCatWinX !== null ? lastKnownCatWinX : 0
-      const currentY = lastKnownCatWinY !== null ? lastKnownCatWinY : 0
+      const dragAnchor = resolveSafeFallbackWindowPosition('drag-anchor')
+      const currentX = dragAnchor.x
+      const currentY = dragAnchor.y
       const catDisplay = getDisplayForPoint(displays, currentX + NORMAL_CAT_CX, currentY + NORMAL_CAT_CY) || screen.getPrimaryDisplay()
       const wa = catDisplay.workArea || { x: 0, y: 0, ...catDisplay.workAreaSize }
       const { width, height } = wa
@@ -4450,12 +4535,16 @@ function registerIpcHandlers() {
             let wx
             let wy
             if (process.env.HYPRLAND_INSTANCE_SIGNATURE) {
-              const { width: screenW, height: screenH } = screen.getPrimaryDisplay().workAreaSize
-              wx = Math.round(catX - cx)
-              wy = Math.round(catY - cy)
-              wx = Math.max(0, Math.min(wx, screenW - currentWinW))
-              wy = Math.max(0, Math.min(wy, screenH - currentWinH + BOTTOM_OVERHANG_PX))
-              if (Number.isFinite(wx) && Number.isFinite(wy)) {
+              const primary = screen.getPrimaryDisplay()
+              const wa = primary?.workArea || { x: 0, y: 0, ...(primary?.workAreaSize || { width: 0, height: 0 }) }
+              if (Number.isFinite(wa.width) && wa.width >= currentWinW && Number.isFinite(wa.height) && wa.height >= currentWinH) {
+                wx = Math.round(catX - cx)
+                wy = Math.round(catY - cy)
+                wx = Math.max(wa.x, Math.min(wx, wa.x + wa.width - currentWinW))
+                wy = Math.max(wa.y, Math.min(wy, wa.y + wa.height - currentWinH + BOTTOM_OVERHANG_PX))
+              }
+              const hyprModeGuard = isSentinelOrInvalidPosition(wx, wy)
+              if (!hyprModeGuard.invalid) {
                 const finalWx = Math.round(wx)
                 const finalWy = Math.round(wy)
                 if (!isTreatment && wasDragMode) {
@@ -4471,21 +4560,30 @@ function registerIpcHandlers() {
                   await execFileAsync('hyprctl', ['dispatch', 'movewindowpixel', `exact ${finalWx} ${finalWy},${HYPR_TITLE_MATCH}`])
                   lastKnownCatWinX = finalWx
                   lastKnownCatWinY = finalWy
+                  moveWatchdog.recordNativePosition(finalWx, finalWy, Date.now())
                 } catch (err) {
                   console.error('[main] hyprctl mascot move error:', err)
                 }
+              } else {
+                wx = undefined
+                wy = undefined
               }
             } else {
               const clamped = clampCatCenterPosition(displays, catX, catY, currentWinW, currentWinH, cx, cy)
               wx = clamped.winX
               wy = clamped.winY
-              if (Number.isFinite(wx) && Number.isFinite(wy)) {
+              const modeGuard = isSentinelOrInvalidPosition(wx, wy)
+              if (!modeGuard.invalid) {
                 if (!isTreatment && wasDragMode) {
                   moveQueue.recordUserDrop(wx + cx, wy + cy)
                 }
                 setWindowBoundsSafely(mainWindow, { x: wx, y: wy, width: currentWinW, height: currentWinH }, 'mainWindow-mode-mascot')
                 lastKnownCatWinX = wx
                 lastKnownCatWinY = wy
+                moveWatchdog.recordNativePosition(wx, wy, Date.now())
+              } else {
+                wx = undefined
+                wy = undefined
               }
             }
 
@@ -4543,24 +4641,84 @@ function registerIpcHandlers() {
     let wx
     let wy
     if (process.env.HYPRLAND_INSTANCE_SIGNATURE) {
-      const { width: screenW, height: screenH } = electronScreen.getPrimaryDisplay().workAreaSize
+      const primary = electronScreen.getPrimaryDisplay()
+      const wa = primary?.workArea || { x: 0, y: 0, ...(primary?.workAreaSize || { width: 0, height: 0 }) }
+      if (!Number.isFinite(wa.width) || wa.width < currentWinW || !Number.isFinite(wa.height) || wa.height < currentWinH) {
+        return
+      }
       wx = Math.round(x - NORMAL_CAT_CX)
       wy = Math.round(y - NORMAL_CAT_CY)
-      wx = Math.max(0, Math.min(wx, screenW - currentWinW))
-      wy = Math.max(0, Math.min(wy, screenH - currentWinH + BOTTOM_OVERHANG_PX))
+      wx = Math.max(wa.x, Math.min(wx, wa.x + wa.width - currentWinW))
+      wy = Math.max(wa.y, Math.min(wy, wa.y + wa.height - currentWinH + BOTTOM_OVERHANG_PX))
     } else {
       const clamped = clampCatCenterPosition(displays, x, y, currentWinW, currentWinH, NORMAL_CAT_CX, NORMAL_CAT_CY)
       wx = clamped.winX
       wy = clamped.winY
     }
-    if (Number.isFinite(wx) && Number.isFinite(wy)) {
+    const persistGuard = isSentinelOrInvalidPosition(wx, wy)
+    if (!persistGuard.invalid) {
       console.log(`[catwin] persist-position raw=(${x},${y}) win=(${wx},${wy}) mode=${currentWindowMode}`)
       lastKnownCatWinX = wx
       lastKnownCatWinY = wy
       persistMascotPosition(wx, wy)
       positionBubbleWindow()
     } else {
-      console.warn(`[display] invalid coordinates in window:persist-position: wx=${wx} wy=${wy}`)
+      console.warn(`[display] invalid coordinates in window:persist-position: reason=${persistGuard.reason} wx=${wx} wy=${wy}`)
+    }
+  })
+
+  ipcMain.on('mascot:walk-state', (_event, payload) => {
+    const nowMs = Date.now()
+    moveWatchdog.recordRendererWalkState({
+      x: payload?.x,
+      y: payload?.y,
+      walking: Boolean(payload?.walking),
+      catCx: NORMAL_CAT_CX,
+      catCy: NORMAL_CAT_CY,
+      nowMs,
+    })
+    const wd = moveWatchdog.evaluate({
+      nowMs,
+      isPaused: effectivePauseState() || Boolean(payload?.paused),
+      isDragged: currentWindowMode === 'drag' || mascotRepositionInProgress || Boolean(payload?.dragging),
+      isHidden: isParked || effectivePauseState() || !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible(),
+      startupDelayPending,
+      windowMode: currentWindowMode,
+    })
+    if (!wd.stalled) return
+
+    const displays = electronScreen.getAllDisplays()
+    const clamped = clampCatCenterPosition(displays, wd.targetCatX, wd.targetCatY, currentWinW, currentWinH, NORMAL_CAT_CX, NORMAL_CAT_CY)
+    const targetWx = clamped.winX
+    const targetWy = clamped.winY
+    const resyncGuard = isSentinelOrInvalidPosition(targetWx, targetWy)
+
+    if (wd.shouldLog) {
+      const winBounds = (mainWindow && !mainWindow.isDestroyed()) ? mainWindow.getBounds() : null
+      const pauseFlags = {
+        parked: isParked,
+        fullscreen: hiddenStateTracker.isFullscreen(),
+        locked: hiddenStateTracker.isLocked(),
+        stayPut: isStayPut,
+        rendererPaused: Boolean(payload?.paused),
+      }
+      console.warn(
+        `[watchdog] walk-stalled stallMs=${wd.stallMs} startupDelayPending=${startupDelayPending} ` +
+        `pauseFlags=${JSON.stringify(pauseFlags)} windowMode=${currentWindowMode} ` +
+        `bounds=${JSON.stringify(winBounds)} lastKnown=${lastKnownCatWinX},${lastKnownCatWinY} ` +
+        `lastMoveDrop=${JSON.stringify({ reason: wd.lastDropReason, at: wd.lastDropAt })} ` +
+        `rendererTarget=${Math.round(wd.targetCatX)},${Math.round(wd.targetCatY)} resync=${resyncGuard.invalid ? resyncGuard.reason : `${targetWx},${targetWy}`}`
+      )
+    }
+
+    if (!resyncGuard.invalid) {
+      lastKnownCatWinX = targetWx
+      lastKnownCatWinY = targetWy
+      applyOverlayWindowPosition(targetWx, targetWy, 'watchdog-resync')
+      if (process.env.HYPRLAND_INSTANCE_SIGNATURE) {
+        execFileAsync('hyprctl', ['dispatch', 'movewindowpixel', `exact ${targetWx} ${targetWy},${HYPR_TITLE_MATCH}`]).catch(() => {})
+      }
+      onCatWindowMoved()
     }
   })
 
@@ -5247,6 +5405,14 @@ function registerIpcHandlers() {
     } catch (err) {
       return { status: 'error', currentVersion: app.getVersion(), error: err.message || 'Download failed', reason: err.message || 'Download failed' }
     }
+  })
+
+  ipcMain.on('updates:mark-notified', (_event, version) => {
+    markUpdateVersionNotified(version)
+  })
+
+  ipcMain.on('updates:network-online', () => {
+    notifyNetworkOnline()
   })
 
   /** Quit and apply downloaded app update (user-triggered) */

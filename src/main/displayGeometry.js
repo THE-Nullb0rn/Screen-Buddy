@@ -347,6 +347,27 @@ function isValidDisplay(display) {
  *   display: object|null,
  * }}
  */
+/**
+ * Guard against applying unset, non-finite, offscreen parking sentinel, or unexpected (0,0) coordinates.
+ *
+ * @param {number} x
+ * @param {number} y
+ * @param {{ allowZeroZero?: boolean, minCoord?: number }} [options]
+ * @returns {{ invalid: boolean, reason: string | null }}
+ */
+function isSentinelOrInvalidPosition(x, y, { allowZeroZero = false, minCoord = -1000 } = {}) {
+  if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) {
+    return { invalid: true, reason: 'non_finite' }
+  }
+  if (x <= minCoord || y <= minCoord) {
+    return { invalid: true, reason: 'sentinel_offscreen' }
+  }
+  if (!allowZeroZero && Math.round(x) === 0 && Math.round(y) === 0) {
+    return { invalid: true, reason: 'sentinel_zero' }
+  }
+  return { invalid: false, reason: null }
+}
+
 function resolveOverlayWindowPosition({
   displays = [],
   primaryDisplay = null,
@@ -360,8 +381,7 @@ function resolveOverlayWindowPosition({
   const hasSaved = Boolean(
     savedPosition &&
     typeof savedPosition === 'object' &&
-    Number.isFinite(savedPosition.x) &&
-    Number.isFinite(savedPosition.y)
+    !isSentinelOrInvalidPosition(savedPosition.x, savedPosition.y).invalid
   )
 
   if (effectiveDisplays.length === 0) {
@@ -439,6 +459,7 @@ module.exports = {
   TREATMENT_CAT_CY,
   NORMAL_VISIBLE_TOP_IN_WIN,
   isValidDisplay,
+  isSentinelOrInvalidPosition,
   getDisplayForPoint,
   getDisplayCatGeometry,
   getDefaultMascotPosition,

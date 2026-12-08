@@ -3,6 +3,9 @@ const assert = require('node:assert/strict')
 const EventEmitter = require('node:events')
 
 const {
+  CHECK_INTERVAL_MS,
+  CHECK_JITTER_MS,
+  RESUME_ONLINE_DEBOUNCE_MS,
   checkForUpdates,
   getUpdateState,
   setUpdateState,
@@ -10,7 +13,13 @@ const {
   initUpdater,
   notifyUpdaterSettingsChanged,
   notifyUpdaterSettingsOpened,
+  notifyNetworkOnline,
+  markUpdateVersionNotified,
   cleanupUpdater,
+  resolveUpdateTimingConfig,
+  computePeriodicCheckDelayMs,
+  evaluateResumeOrOnlineCheck,
+  shouldNotifyForUpdate,
   _setTestOverrides,
   _clearTestOverrides,
   _getSchedulerTimersForTest,
@@ -454,7 +463,7 @@ async function flushMicrotasks(iterations = 15) {
   }
 }
 
-test('resilience: startup check fails twice -> retry scheduled at 1 min, then 3 min, 10 min, 30 min, then 6h fallback', async (t) => {
+test('resilience: startup check fails twice -> retry scheduled at 1 min, then 3 min, 10 min, 30 min, then 1h fallback', async (t) => {
   t.mock.timers.enable()
   const retryLogs = []
   let attemptCalls = 0
@@ -473,6 +482,7 @@ test('resilience: startup check fails twice -> retry scheduled at 1 min, then 3 
     _setTestOverrides({
       retryDelayMs: 10,
       checkTimeoutMs: 50,
+      jitterMs: 0,
       runCheckAttempt: async (_mode, _attemptId, _gen, attempt) => {
         attemptCalls++
         if (attempt === 1) checkCount++
@@ -505,7 +515,7 @@ test('resilience: startup check fails twice -> retry scheduled at 1 min, then 3 
         periodicCheckTimer: _getSchedulerTimersForTest().periodicCheckTimer,
       },
       { networkRetryTimer: true, periodicCheckTimer: false },
-      'Must schedule backoff retry without stacking periodic 6h timer'
+      'Must schedule backoff retry without stacking periodic 1h timer'
     )
 
     // 1 min retry -> fails -> schedules 3 min (n=2)
@@ -538,7 +548,7 @@ test('resilience: startup check fails twice -> retry scheduled at 1 min, then 3 
     assert.equal(checkCount, 4)
     assert.equal(retryLogs[3], '[updates] retry-scheduled in=1800000 reason=ENOTFOUND n=4')
 
-    // 30 min retry -> fails -> exhausts backoff and falls back to normal 6h schedule
+    // 30 min retry -> fails -> exhausts backoff and falls back to normal 1h schedule
     t.mock.timers.tick(1_800_000)
     await flushMicrotasks()
     t.mock.timers.tick(10)
@@ -547,14 +557,14 @@ test('resilience: startup check fails twice -> retry scheduled at 1 min, then 3 
     assert.equal(checkCount, 5)
     assert.equal(retryLogs.length, 4, 'No 5th short backoff retry after 30 min')
     assert.equal(_getSchedulerTimersForTest().networkRetryTimer, false)
-    assert.equal(_getSchedulerTimersForTest().periodicCheckTimer, true, 'Must fall back to 6h periodic schedule')
+    assert.equal(_getSchedulerTimersForTest().periodicCheckTimer, true, 'Must fall back to 1h periodic schedule')
 
-    // Confirm normal 6h schedule fires at 6h (not 24h)
-    t.mock.timers.tick(6 * 60 * 60 * 1000)
+    // Confirm normal 1h schedule fires at 1h (not 6h or 24h)
+    t.mock.timers.tick(1 * 60 * 60 * 1000)
     await flushMicrotasks()
     t.mock.timers.tick(10)
     await flushMicrotasks()
-    assert.equal(checkCount, 6, '6h fallback periodic check should run after 6 hours')
+    assert.equal(checkCount, 6, '1h fallback periodic check should run after 1 hour')
   } finally {
     console.log = origLog
   }
@@ -578,6 +588,7 @@ test('resilience: success resets backoff and clears error state', async (t) => {
     _setTestOverrides({
       retryDelayMs: 10,
       checkTimeoutMs: 50,
+      jitterMs: 0,
       runCheckAttempt: async () => {
         if (shouldFail) {
           const err = new Error('connect ECONNREFUSED 1.2.3.4:443')
@@ -617,9 +628,9 @@ test('resilience: success resets backoff and clears error state', async (t) => {
     assert.equal(_getSchedulerTimersForTest().networkRetryTimer, false)
     assert.equal(_getSchedulerTimersForTest().periodicCheckTimer, true)
 
-    // Subsequent failure 6h later must start again at n=1 (1 min)
+    // Subsequent failure 1h later must start again at n=1 (1 min)
     shouldFail = true
-    t.mock.timers.tick(6 * 60 * 60 * 1000)
+    t.mock.timers.tick(1 * 60 * 60 * 1000)
     await flushMicrotasks()
     t.mock.timers.tick(10)
     await flushMicrotasks()
@@ -930,4 +941,140 @@ test('resilience: cleanupUpdater clears retry timer, online poll, and powerMonit
   t.mock.timers.tick(120_000)
   await flushMicrotasks()
   assert.equal(checkCount, countAtCleanup, 'No checks may fire after cleanupUpdater')
+})
+
+test('pure scheduling helpers: 1h +-5min jitter, dev env override ignored when packaged, 10m resume/online debounce, dedup notification', () => {
+  const prodConfig = resolveUpdateTimingConfig({
+    isPackaged: true,
+    env: {
+      SCREEN_BUDDY_UPDATE_INTERVAL_MS: '500',
+      SCREEN_BUDDY_UPDATE_INITIAL_DELAY_MS: '100',
+    },
+  })
+  assert.equal(prodConfig.initialDelayMs, 30_000)
+  assert.equal(prodConfig.intervalMs, CHECK_INTERVAL_MS)
+  assert.equal(prodConfig.intervalMs, 60 * 60 * 1000)
+  assert.equal(prodConfig.jitterMs, CHECK_JITTER_MS)
+  assert.equal(prodConfig.jitterMs, 5 * 60 * 1000)
+  assert.equal(prodConfig.resumeDebounceMs, RESUME_ONLINE_DEBOUNCE_MS)
+  assert.equal(prodConfig.resumeDebounceMs, 10 * 60 * 1000)
+
+  const devConfig = resolveUpdateTimingConfig({
+    isPackaged: false,
+    env: { SCREEN_BUDDY_UPDATE_INTERVAL_MS: '1200' },
+  })
+  assert.equal(devConfig.intervalMs, 1200)
+  assert.equal(devConfig.initialDelayMs, 600)
+
+  // Symmetric +-5 min jitter bounds: [55 min, 65 min]
+  assert.equal(computePeriodicCheckDelayMs({ randomFn: () => 0 }), 55 * 60 * 1000)
+  assert.equal(computePeriodicCheckDelayMs({ randomFn: () => 0.5 }), 60 * 60 * 1000)
+  assert.equal(computePeriodicCheckDelayMs({ randomFn: () => 1 }), 65 * 60 * 1000)
+
+  // Resume / online debounce decision
+  const now = 1_000_000
+  assert.deepEqual(
+    evaluateResumeOrOnlineCheck({ autoCheckEnabled: false, nowMs: now, lastAutomaticCheckAt: 0 }),
+    { shouldCheck: false, reason: 'disabled' }
+  )
+  assert.deepEqual(
+    evaluateResumeOrOnlineCheck({ autoCheckEnabled: true, status: 'ready', nowMs: now }),
+    { shouldCheck: false, reason: 'busy_or_ready' }
+  )
+  assert.deepEqual(
+    evaluateResumeOrOnlineCheck({ autoCheckEnabled: true, nowMs: now, lastAutomaticCheckAt: now - (9 * 60 * 1000) }),
+    { shouldCheck: false, reason: 'debounced' }
+  )
+  assert.deepEqual(
+    evaluateResumeOrOnlineCheck({ autoCheckEnabled: true, nowMs: now, lastAutomaticCheckAt: now - (10 * 60 * 1000) }),
+    { shouldCheck: true, reason: 'ready' }
+  )
+
+  // Never notify twice for the same version
+  assert.equal(shouldNotifyForUpdate({ status: 'available', version: '0.1.8', currentVersion: '0.1.7', notifiedVersion: null }), true)
+  assert.equal(shouldNotifyForUpdate({ status: 'available', version: '0.1.8', currentVersion: '0.1.7', notifiedVersion: '0.1.8' }), false)
+  assert.equal(shouldNotifyForUpdate({ status: 'available', version: '0.1.9', currentVersion: '0.1.7', notifiedVersion: '0.1.8' }), true)
+})
+
+test('conditional ETag (If-None-Match / 304) and debounced resume/online checks + single-notification guard', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] })
+  const fakePowerMonitor = new EventEmitter()
+  const seenHeaders = []
+  let serverCalls = 0
+  let currentSettings = { autoCheckUpdates: true, notifiedUpdateVersion: null }
+
+  _setTestOverrides({
+    isPackaged: false,
+    platform: 'linux',
+    appVersion: '0.1.7',
+    powerMonitor: fakePowerMonitor,
+    jitterMs: 0,
+    fetchJson: async (_url, { headers }) => {
+      serverCalls++
+      seenHeaders.push(headers || {})
+      if (serverCalls === 1) {
+        return {
+          statusCode: 200,
+          etag: 'W/"rel-018"',
+          data: { tag_name: 'v0.1.8', body: 'Bug fixes', html_url: 'https://github.com/THE-Nullb0rn/Screen-Buddy/releases/tag/v0.1.8' },
+        }
+      }
+      return {
+        statusCode: 304,
+        etag: 'W/"rel-018"',
+        data: null,
+      }
+    },
+  })
+
+  initUpdater({
+    getSettings: () => currentSettings,
+    broadcast: () => {},
+    onVersionNotified: (v) => {
+      currentSettings = { ...currentSettings, notifiedUpdateVersion: v }
+    },
+  })
+
+  // Startup check at 30s -> 200 OK with ETag
+  t.mock.timers.tick(30_000)
+  await flushMicrotasks()
+  assert.equal(serverCalls, 1)
+  assert.equal(getUpdateState().status, 'available')
+  assert.equal(getUpdateState().version, '0.1.8')
+  assert.equal(getUpdateState().alreadyNotified, false)
+
+  // Renderer marks v0.1.8 notified
+  markUpdateVersionNotified('0.1.8')
+  assert.equal(currentSettings.notifiedUpdateVersion, '0.1.8')
+  assert.equal(getUpdateState().alreadyNotified, true)
+
+  // Resume within 10 min -> debounced (skipped)
+  t.mock.timers.tick(5 * 60 * 1000)
+  fakePowerMonitor.emit('resume')
+  notifyNetworkOnline()
+  await flushMicrotasks()
+  assert.equal(serverCalls, 1, 'Resume/online within 10 min must be debounced')
+
+  // Manual check ALWAYS runs even inside 10-min debounce and sends If-None-Match -> 304
+  const manualState = await checkForUpdates({ manual: true, source: 'manual' })
+  assert.equal(serverCalls, 2)
+  assert.equal(seenHeaders[1]['If-None-Match'], 'W/"rel-018"')
+  assert.equal(manualState.status, 'available')
+  assert.equal(manualState.alreadyNotified, true, '304 re-check for same version must keep alreadyNotified=true')
+
+  // Resume after >= 10 min -> triggers automatic check with ETag 304
+  t.mock.timers.tick(11 * 60 * 1000)
+  fakePowerMonitor.emit('resume')
+  await flushMicrotasks()
+  assert.equal(serverCalls, 3)
+  assert.equal(seenHeaders[2]['If-None-Match'], 'W/"rel-018"')
+
+  // autoCheckUpdates OFF -> resume/online must NOT run
+  currentSettings = { ...currentSettings, autoCheckUpdates: false }
+  notifyUpdaterSettingsChanged(currentSettings)
+  t.mock.timers.tick(20 * 60 * 1000)
+  fakePowerMonitor.emit('resume')
+  notifyNetworkOnline()
+  await flushMicrotasks()
+  assert.equal(serverCalls, 3, 'No resume/online checks when autoCheckUpdates is OFF')
 })
