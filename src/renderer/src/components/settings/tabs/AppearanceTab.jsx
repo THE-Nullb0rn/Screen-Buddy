@@ -1,10 +1,12 @@
 import React from 'react'
 import { Card, MasonryGrid, Row, Slider } from '../ui'
-import { Cat, Maximize2, Eye, Gauge } from 'lucide-react'
+import { Cat, Dog, Maximize2, Eye, Gauge } from 'lucide-react'
+import { COMPANION_LIST, useCompanion } from '../../../companions/index.js'
 
 export default function AppearanceTab({ settings, saveSettingsPatch }) {
   const isLinux = window.api?.platform === 'linux'
-  const currentStyle = settings.catStyle || 'black-cat'
+  const companion = useCompanion(settings.companion)
+  const CompanionIcon = companion.id === 'dog' ? Dog : Cat
   const currentSize = settings.catSize ?? 100
   const currentOpacity = settings.catOpacity ?? 100
   const currentSpeed = settings.catAnimationSpeed || 'normal'
@@ -16,25 +18,46 @@ export default function AppearanceTab({ settings, saveSettingsPatch }) {
     { value: 'fast', label: 'Fast' },
   ]
 
+  const handleSelectCompanion = (nextId) => {
+    if (nextId === companion.id) return
+    const nextComp = COMPANION_LIST.find((c) => c.id === nextId)
+    const defaultStyle = nextComp?.styles?.[0]?.id
+    saveSettingsPatch({
+      companion: nextId,
+      ...(defaultStyle ? { catStyle: defaultStyle } : {}),
+    })
+  }
+
   return (
     <MasonryGrid>
-      <Card title="Cat Style" subtitle="Choose your buddy's look." icon={Cat}>
+      <Card title={companion.sp('Cat Style')} subtitle="Choose your buddy's look." icon={CompanionIcon}>
         <Row
-          icon={Cat}
+          icon={CompanionIcon}
           label="Companion"
           hint="Choose your active desktop companion"
-          soon={true}
         >
           <div className="sb-char-selector">
-            <div className={`sb-char-card ${currentStyle === 'black-cat' ? 'sb-char-card--selected' : ''}`}>
-              <div className="sb-char-avatar">
-                <Cat size={22} />
-              </div>
-              <div className="sb-char-info">
-                <span className="sb-char-name">Midnight Cat</span>
-                <span className="sb-char-desc">Default cozy pixel companion</span>
-              </div>
-            </div>
+            {COMPANION_LIST.map((item) => {
+              const Icon = item.id === 'dog' ? Dog : Cat
+              const isSelected = companion.id === item.id
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`sb-char-card ${isSelected ? 'sb-char-card--selected' : ''}`}
+                  aria-pressed={isSelected}
+                  onClick={() => handleSelectCompanion(item.id)}
+                >
+                  <div className="sb-char-avatar">
+                    <Icon size={22} />
+                  </div>
+                  <div className="sb-char-info">
+                    <span className="sb-char-name">{item.displayName}</span>
+                    <span className="sb-char-desc">{item.description}</span>
+                  </div>
+                </button>
+              )
+            })}
           </div>
         </Row>
       </Card>
@@ -64,7 +87,7 @@ export default function AppearanceTab({ settings, saveSettingsPatch }) {
         <Row
           icon={Eye}
           label="Opacity"
-          hint="Adjust how transparent the cat appears on screen"
+          hint={companion.sp('Adjust how transparent the cat appears on screen')}
         >
           <Slider
             value={currentOpacity}
@@ -73,7 +96,7 @@ export default function AppearanceTab({ settings, saveSettingsPatch }) {
             step={5}
             unit="%"
             onChange={(e) => saveSettingsPatch({ catOpacity: Number(e.target.value) })}
-            ariaLabel="Cat Opacity"
+            ariaLabel={companion.sp('Cat Opacity')}
           />
         </Row>
       </Card>
@@ -85,14 +108,14 @@ export default function AppearanceTab({ settings, saveSettingsPatch }) {
           hint="Control how fast sprite animations and transitions play"
         >
           <div className="sb-segmented-group">
-            {speedOptions.map((sp) => (
+            {speedOptions.map((spOption) => (
               <button
-                key={sp.value}
+                key={spOption.value}
                 type="button"
-                className={`sb-segmented-btn ${currentSpeed === sp.value ? 'sb-segmented-btn--active' : ''}`}
-                onClick={() => saveSettingsPatch({ catAnimationSpeed: sp.value })}
+                className={`sb-segmented-btn ${currentSpeed === spOption.value ? 'sb-segmented-btn--active' : ''}`}
+                onClick={() => saveSettingsPatch({ catAnimationSpeed: spOption.value })}
               >
-                {sp.label}
+                {spOption.label}
               </button>
             ))}
           </div>

@@ -270,7 +270,7 @@ function clampCatCenterPosition(
  * @param {string} mode 'mascot' | 'treatment'
  * @returns {{ x: number, y: number }}
  */
-function computeBubblePosition(display, catWinX, catWinY, bubbleW, bubbleH, mode = 'mascot') {
+function computeBubblePosition(display, catWinX, catWinY, bubbleW, bubbleH, mode = 'mascot', geometry = null) {
   const wa = display?.workArea || display?.bounds || { x: 0, y: 0, width: 1920, height: 1080 }
 
   const safeCatWinX = Number.isFinite(catWinX) ? catWinX : wa.x
@@ -278,15 +278,16 @@ function computeBubblePosition(display, catWinX, catWinY, bubbleW, bubbleH, mode
   const safeBubbleW = Number.isFinite(bubbleW) ? Math.max(1, bubbleW) : 320
   const safeBubbleH = Number.isFinite(bubbleH) ? Math.max(1, bubbleH) : 200
 
+  const geom = geometry || {}
   const isTreatment = mode === 'treatment'
-  const cx = isTreatment ? TREATMENT_CAT_CX : NORMAL_CAT_CX
-  const cy = isTreatment ? TREATMENT_CAT_CY : NORMAL_CAT_CY
-  const halfHeight = isTreatment ? 180 : 90
+  const cx = isTreatment ? (geom.treatmentCx ?? TREATMENT_CAT_CX) : (geom.cx ?? NORMAL_CAT_CX)
+  const cy = isTreatment ? (geom.treatmentCy ?? TREATMENT_CAT_CY) : (geom.cy ?? NORMAL_CAT_CY)
+  const halfHeight = isTreatment ? 180 : ((geom.spriteHeight ?? SPRITE_HEIGHT) / 2)
 
   const spriteTop = safeCatWinY + cy - halfHeight
   const spriteBottom = safeCatWinY + cy + halfHeight
 
-  const anchorTop = isTreatment ? spriteTop : safeCatWinY + NORMAL_VISIBLE_TOP_IN_WIN
+  const anchorTop = isTreatment ? spriteTop : safeCatWinY + (geom.visibleTopInWin ?? NORMAL_VISIBLE_TOP_IN_WIN)
 
   // Position bubble above sprite; fall back below if it goes outside work area top
   let targetY = anchorTop - 8 - safeBubbleH

@@ -1,0 +1,1 @@
+Shih Tzu companion sprite pack. Same format as cat-sprite/anims: one horizontal PNG strip per animation, 210x300 cells, art scaled 2x nearest-neighbour, anims.json lists frames/fps/mode/anchor. ball.png is the fetch ball (26x26). Headphones set not made yet (headphones: {}).

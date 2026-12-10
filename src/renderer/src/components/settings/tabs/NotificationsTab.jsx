@@ -1,5 +1,6 @@
 import React from 'react'
 import { Card, MasonryGrid, Row, Toggle, Slider } from '../ui'
+import { useCompanion } from '../../../companions/index.js'
 import {
   Bell,
   Sparkles,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react'
 
 export default function NotificationsTab({ settings = {}, saveSettingsPatch, capabilities }) {
+  const companion = useCompanion(settings.companion)
   const mediaDisabled = capabilities?.media?.available === false
   const mediaHint = mediaDisabled && capabilities?.media?.reason
     ? capabilities.media.reason
@@ -53,7 +55,7 @@ export default function NotificationsTab({ settings = {}, saveSettingsPatch, cap
         <Row
           icon={Volume2}
           label="Chat reply sound"
-          hint="Play a sound when the cat replies in chat"
+          hint={companion.sp('Play a sound when the cat replies in chat')}
         >
           <Toggle
             checked={Boolean(settings.notificationSounds)}

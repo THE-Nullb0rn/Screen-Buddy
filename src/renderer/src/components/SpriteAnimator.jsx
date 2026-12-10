@@ -1,45 +1,31 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react'
-import defaultManifest from '../assets/cat-sprite/manifest.json'
-import defaultSheetSrc from '../assets/cat-sprite/spritesheet.png'
-import animsManifest from '../assets/cat-sprite/anims/anims.json'
+import { getCompanion, resolveCompanionAnim } from '../companions/index.js'
 import './SpriteAnimator.css'
 
-// ── Lazy strip loaders via import.meta.glob ───────────────────────────────────
-const stripModules = import.meta.glob('../assets/cat-sprite/anims/*.png', { query: '?url', import: 'default' })
-const stripLoaders = {}
-for (const [path, loader] of Object.entries(stripModules)) {
-  const name = path.split('/').pop().replace(/\.png$/, '')
-  stripLoaders[name] = loader
-}
-
-const hpStripModules = import.meta.glob('../assets/cat-sprite/anims/headphones/*.png', { query: '?url', import: 'default' })
-const hpStripLoaders = {}
-for (const [path, loader] of Object.entries(hpStripModules)) {
-  const name = path.split('/').pop().replace(/\.png$/, '')
-  hpStripLoaders[name] = loader
-}
+const defaultCat = getCompanion('cat')
 
 // Log fallback animations (no headphone strip) once at startup in dev
-if (typeof window !== 'undefined' && animsManifest?.animations) {
-  const normalKeys = Object.keys(animsManifest.animations)
-  const hpKeys = new Set(Object.keys(animsManifest.headphones || {}))
+if (typeof window !== 'undefined' && defaultCat.animsManifest?.animations) {
+  const normalKeys = Object.keys(defaultCat.animsManifest.animations)
+  const hpKeys = new Set(Object.keys(defaultCat.animsManifest.headphones || {}))
   const fallbackIds = normalKeys.filter((k) => !hpKeys.has(k)).sort()
   console.log('[headphones] Fallback animations (no headphone strip):', fallbackIds.join(', '))
 }
 
 // ── LRU strip image cache (pinned core anims never evicted, inactive unpinned evicted) ──
 const stripCache = new Map() // url -> Image
-const stripUrlCache = new Map() // animName -> Promise<string>
+const stripUrlCache = new Map() // `${companionId}:${animName}` -> Promise<string>
 const pinnedUrls = new Set()
 const activeUrls = new Set()
 
-let preloadedOnce = false
-export function preloadCommonAnimations() {
-  if (preloadedOnce) return
-  preloadedOnce = true
+const preloadedCompanions = new Set()
+export function preloadCommonAnimations(companionId = 'cat') {
+  const cId = getCompanion(companionId).id
+  if (preloadedCompanions.has(cId)) return
+  preloadedCompanions.add(cId)
   ;['idle', 'walk'].forEach((name) => {
     try {
-      loadStripUrl(name, false)
+      loadStripUrl(name, false, cId)
         .then((url) => {
           if (url) {
             pinnedUrls.add(url)
@@ -53,13 +39,15 @@ export function preloadCommonAnimations() {
   })
 }
 
-let hpPreloadedOnce = false
-export function preloadHeadphoneAnimations() {
-  if (hpPreloadedOnce) return
-  hpPreloadedOnce = true
+const hpPreloadedCompanions = new Set()
+export function preloadHeadphoneAnimations(companionId = 'cat') {
+  const companion = getCompanion(companionId)
+  if (!companion.capabilities?.headphones) return
+  if (hpPreloadedCompanions.has(companion.id)) return
+  hpPreloadedCompanions.add(companion.id)
   ;['idle', 'walk'].forEach((name) => {
     try {
-      loadStripUrl(name, true)
+      loadStripUrl(name, true, companion.id)
         .then((url) => {
           if (url) {
             loadStripImage(url).catch(() => {})
@@ -72,11 +60,12 @@ export function preloadHeadphoneAnimations() {
   })
 }
 
-export function loadStripUrl(animName, useHeadphones = false) {
-  const isHp = Boolean(useHeadphones && animsManifest.headphones?.[animName])
-  const cacheKey = isHp ? `hp:${animName}` : animName
+export function loadStripUrl(animName, useHeadphones = false, companionId = 'cat') {
+  const companion = getCompanion(companionId)
+  const isHp = Boolean(useHeadphones && companion.capabilities?.headphones && companion.animsManifest?.headphones?.[animName])
+  const cacheKey = isHp ? `${companion.id}:hp:${animName}` : `${companion.id}:${animName}`
   if (stripUrlCache.has(cacheKey)) return stripUrlCache.get(cacheKey)
-  const loader = isHp ? hpStripLoaders[animName] : stripLoaders[animName]
+  const loader = isHp ? companion.hpStripLoaders?.[animName] : companion.stripLoaders?.[animName]
   if (!loader) return Promise.resolve(null)
   const p = loader().then((mod) => (typeof mod === 'string' ? mod : mod?.default || mod))
   stripUrlCache.set(cacheKey, p)
@@ -173,52 +162,87 @@ export const DISPLAY_OFFSET_X = {
 export const drawTracer = []
 const MAX_TRACER_SIZE = 40
 
-export function resolveAnimation(name, useHeadphones = false) {
-  if (!name) return { type: 'strip', name: 'idle', isHeadphones: false, config: animsManifest.animations?.idle }
+export function resolveAnimation(name, useHeadphones = false, companionId = 'cat') {
+  const companion = getCompanion(companionId)
+  const manifest = companion.animsManifest
+  const legacyManifest = companion.defaultManifest
 
-  let animName = name
-  if (animName === 'crouch' || animName === 'pounce') {
-    animName = 'crouchpounce'
+  if (!name) {
+    return {
+      type: 'strip',
+      name: 'idle',
+      isHeadphones: false,
+      config: manifest?.animations?.idle,
+      fpsMultiplier: 1,
+      companionId: companion.id,
+    }
   }
 
-  // Headphone strip lookup with clean fallback
-  if (useHeadphones && animsManifest.headphones?.[animName]) {
+  const { anim: animName, fpsMultiplier } = resolveCompanionAnim(companion.id, name)
+
+  // Headphone strip lookup with clean fallback (cat only)
+  if (useHeadphones && companion.capabilities?.headphones && manifest?.headphones?.[animName]) {
     return {
       type: 'strip',
       name: animName,
       isHeadphones: true,
-      config: animsManifest.headphones[animName],
+      config: manifest.headphones[animName],
+      fpsMultiplier,
+      companionId: companion.id,
     }
   }
 
-  if (animName === 'idle-old') {
-    return { type: 'sheet', name: 'idle-old' }
+  if (animName === 'idle-old' && legacyManifest) {
+    return { type: 'sheet', name: 'idle-old', fpsMultiplier, companionId: companion.id }
   }
 
   // Check per-animation strip
-  const strip = animsManifest.animations?.[animName]
+  const strip = manifest?.animations?.[animName]
   if (strip) {
-    return { type: 'strip', name: animName, isHeadphones: false, config: strip }
+    return { type: 'strip', name: animName, isHeadphones: false, config: strip, fpsMultiplier, companionId: companion.id }
   }
 
-  // Fall back to old sheet
-  if (defaultManifest.animations[name]) {
-    return { type: 'sheet', name }
+  // Fall back to old sheet (cat only)
+  if (legacyManifest?.animations?.[name]) {
+    return { type: 'sheet', name, fpsMultiplier: 1, companionId: companion.id }
   }
-  if (defaultManifest.animations[animName]) {
-    return { type: 'sheet', name: animName }
+  if (legacyManifest?.animations?.[animName]) {
+    return { type: 'sheet', name: animName, fpsMultiplier, companionId: companion.id }
   }
 
-  return { type: 'strip', name: 'idle', isHeadphones: false, config: animsManifest.animations?.idle }
+  return {
+    type: 'strip',
+    name: 'idle',
+    isHeadphones: false,
+    config: manifest?.animations?.idle,
+    fpsMultiplier: 1,
+    companionId: companion.id,
+  }
 }
 
 export function getAssetKey(resolved, customSheet = null) {
-  if (!resolved) return 'strip:idle'
+  if (!resolved) return 'strip:cat:idle'
+  const cId = resolved.companionId || 'cat'
+  const fpsSuffix = resolved.fpsMultiplier && resolved.fpsMultiplier !== 1 ? `@${resolved.fpsMultiplier}` : ''
   if (resolved.type === 'strip') {
-    return resolved.isHeadphones ? `strip:hp:${resolved.name}` : `strip:${resolved.name}`
+    return resolved.isHeadphones
+      ? `strip:${cId}:hp:${resolved.name}${fpsSuffix}`
+      : `strip:${cId}:${resolved.name}${fpsSuffix}`
   }
   const sheetName = customSheet ? 'custom' : (resolved.name || 'default')
-  return `sheet:${sheetName}`
+  return `sheet:${cId}:${sheetName}${fpsSuffix}`
+}
+
+/**
+ * Pure frame-advance step for unit testing and frame-loop consistency.
+ */
+export function advanceFrameIndex(currentIdx, totalFrames, isLoop) {
+  const tf = Math.max(1, totalFrames || 1)
+  const next = currentIdx + 1
+  if (next >= tf) {
+    return isLoop ? { nextIdx: 0, ended: false, looped: true } : { nextIdx: tf - 1, ended: true, looped: false }
+  }
+  return { nextIdx: next, ended: false, looped: false }
 }
 
 /**
@@ -227,8 +251,9 @@ export function getAssetKey(resolved, customSheet = null) {
 export function useSpriteAnimation({
   animation = 'idle',
   assetKey,
-  manifest = defaultManifest,
+  manifest = defaultCat.defaultManifest,
   stripConfig = null,
+  fpsMultiplier = 1,
   loop: propLoop,
   onAnimationEnd,
   onBoundary,
@@ -246,13 +271,13 @@ export function useSpriteAnimation({
 
   if (isStrip) {
     totalFrames = stripConfig.frames || 1
-    fps = stripConfig.fps || 1
+    fps = (stripConfig.fps || 1) * (fpsMultiplier || 1)
     loop = propLoop !== undefined ? propLoop : (stripConfig.mode === 'loop')
-  } else {
+  } else if (manifest?.animations) {
     const sheetAnimName = animation === 'idle-old' ? 'idle' : animation
     const baseConfig = manifest.animations[sheetAnimName] || manifest.animations.idle || { frames: [0], fps: 1, loop: true }
     totalFrames = baseConfig.frames.length
-    fps = baseConfig.fps || 1
+    fps = (baseConfig.fps || 1) * (fpsMultiplier || 1)
     loop = propLoop !== undefined ? propLoop : baseConfig.loop
     frameDurations = baseConfig.frameDurations || null
   }
@@ -720,11 +745,12 @@ function getEyeShiftedCanvas(imageSrc, img, cellW, cellH, col, row, dx, dy, isSt
  */
 export default function SpriteAnimator({
   animation = 'idle',
+  companionId = 'cat',
   flipped = false,
   loop,
   useHeadphones = false,
   isDebug = false,
-  manifest = defaultManifest,
+  manifest: propManifest,
   spritesheet,
   scale: propScale,
   className = '',
@@ -742,6 +768,9 @@ export default function SpriteAnimator({
   idlePaused = false,
   ...rest
 }) {
+  const companion = getCompanion(companionId)
+  const manifest = propManifest || companion.defaultManifest || defaultCat.defaultManifest
+
   const canvasRef = useRef(null)
   const onShownRef = useRef(onShown)
   onShownRef.current = onShown
@@ -782,19 +811,21 @@ export default function SpriteAnimator({
     onAnimationEnd?.(anim)
   }, [onAnimationEnd])
 
-  const targetResolved = resolveAnimation(animation, effectiveHeadphones)
+  const targetResolved = resolveAnimation(animation, effectiveHeadphones, companion.id)
   const targetAssetKey = getAssetKey(targetResolved, spritesheet)
 
   // Image references for seamless switching (no blank flash)
   const currentImgRef = useRef(null)
   const [activeAsset, setActiveAsset] = useState(() => {
-    const initialResolved = resolveAnimation(animation, effectiveHeadphones)
+    const initialResolved = resolveAnimation(animation, effectiveHeadphones, companion.id)
     const initialIsStrip = initialResolved.type === 'strip'
     const initialKey = getAssetKey(initialResolved, spritesheet)
     return {
       animName: initialResolved.name,
+      companionId: companion.id,
       isStrip: initialIsStrip,
       stripConfig: initialIsStrip ? initialResolved.config : null,
+      fpsMultiplier: initialResolved.fpsMultiplier || 1,
       isHeadphones: Boolean(initialResolved.isHeadphones),
       image: null,
       imageKey: initialKey,
@@ -802,22 +833,28 @@ export default function SpriteAnimator({
     }
   })
 
+  // Preload core animations when switching companion
+  useEffect(() => {
+    preloadCommonAnimations(companion.id)
+  }, [companion.id])
+
   // Load strip or old sheet
   useEffect(() => {
     let cancelled = false
-    const targetResolvedAnim = resolveAnimation(animation, effectiveHeadphones)
+    const targetResolvedAnim = resolveAnimation(animation, effectiveHeadphones, companion.id)
     const targetIsStrip = targetResolvedAnim.type === 'strip'
     const targetName = targetResolvedAnim.name
     const targetConfig = targetIsStrip ? targetResolvedAnim.config : null
+    const targetFpsMult = targetResolvedAnim.fpsMultiplier || 1
     const targetIsHp = Boolean(targetResolvedAnim.isHeadphones)
     const targetKey = getAssetKey(targetResolvedAnim, spritesheet)
     let registeredUrl = null
 
     if (targetIsStrip) {
-      if (targetIsHp && !hpPreloadedOnce) {
-        preloadHeadphoneAnimations()
+      if (targetIsHp) {
+        preloadHeadphoneAnimations(companion.id)
       }
-      loadStripUrl(targetName, targetIsHp).then((url) => {
+      loadStripUrl(targetName, targetIsHp, companion.id).then((url) => {
         if (cancelled || !url) return
         registeredUrl = url
         activeUrls.add(url)
@@ -826,8 +863,10 @@ export default function SpriteAnimator({
           currentImgRef.current = img
           setActiveAsset({
             animName: targetName,
+            companionId: companion.id,
             isStrip: true,
             stripConfig: targetConfig,
+            fpsMultiplier: targetFpsMult,
             isHeadphones: targetIsHp,
             image: img,
             imageKey: targetKey,
@@ -836,14 +875,16 @@ export default function SpriteAnimator({
         })
       })
     } else {
-      const sheetSrc = spritesheet || defaultSheetSrc
+      const sheetSrc = spritesheet || companion.defaultSheetSrc || defaultCat.defaultSheetSrc
       const unsub = getOldSheetImage(sheetSrc, (img) => {
         if (cancelled || !img) return
         currentImgRef.current = img
         setActiveAsset({
           animName: targetName,
+          companionId: companion.id,
           isStrip: false,
           stripConfig: null,
+          fpsMultiplier: targetFpsMult,
           isHeadphones: false,
           image: img,
           imageKey: sheetSrc,
@@ -861,7 +902,25 @@ export default function SpriteAnimator({
       cancelled = true
       if (registeredUrl) activeUrls.delete(registeredUrl)
     }
-  }, [animation, spritesheet, effectiveHeadphones])
+  }, [animation, spritesheet, effectiveHeadphones, companion.id, companion.defaultSheetSrc])
+
+  const lastSpriteLogKeyRef = useRef(null)
+  const targetCfg = targetResolved.type === 'strip'
+    ? targetResolved.config
+    : manifest?.animations?.[targetResolved.name === 'idle-old' ? 'idle' : targetResolved.name]
+  const targetFramesCount = targetResolved.type === 'strip' ? (targetCfg?.frames || 1) : (targetCfg?.frames?.length || 1)
+  const targetFpsVal = (targetCfg?.fps || 1) * (targetResolved.fpsMultiplier || 1)
+  const targetModeVal = targetResolved.type === 'strip' ? (targetCfg?.mode || 'loop') : (targetCfg?.loop ? 'loop' : 'once')
+  const targetResolvedName = targetResolved.name
+
+  useEffect(() => {
+    const logKey = `${companion.id}:${animation}:${targetAssetKey}`
+    if (lastSpriteLogKeyRef.current === logKey) return
+    lastSpriteLogKeyRef.current = logKey
+    console.log(
+      `[sprite] companion=${companion.id} requested=${animation} resolved=${targetResolvedName} frames=${targetFramesCount} fps=${targetFpsVal} mode=${targetModeVal} url=${targetAssetKey}`
+    )
+  }, [companion.id, animation, targetAssetKey, targetResolvedName, targetFramesCount, targetFpsVal, targetModeVal])
 
   const lastLoggedRef = useRef({ anim: null, variant: null })
   useEffect(() => {
@@ -874,12 +933,12 @@ export default function SpriteAnimator({
       let reason = 'not_requested'
       if (activeAsset.isHeadphones) {
         reason = effectiveHeadphones ? 'active' : 'fallback'
-      } else if (effectiveHeadphones && !animsManifest.headphones?.[currentAnim]) {
+      } else if (effectiveHeadphones && companion.capabilities?.headphones && !companion.animsManifest?.headphones?.[currentAnim]) {
         reason = 'no_hp_strip'
       }
       console.log(`[headphones] anim=${currentAnim} variant=${currentVariant} reason=${reason}`)
     }
-  }, [activeAsset.animName, activeAsset.isHeadphones, isDebug, effectiveHeadphones])
+  }, [activeAsset.animName, activeAsset.isHeadphones, isDebug, effectiveHeadphones, companion])
 
   let eyeDx = 0
   let eyeDy = 0
@@ -909,6 +968,7 @@ export default function SpriteAnimator({
     assetKey: activeAsset.assetKey,
     manifest,
     stripConfig: activeAsset.isStrip ? activeAsset.stripConfig : null,
+    fpsMultiplier: activeAsset.fpsMultiplier || 1,
     loop,
     onAnimationEnd: handleAnimationEnd,
     onBoundary: handleBoundary,
@@ -1000,9 +1060,10 @@ export default function SpriteAnimator({
       return
     }
 
-    const shiftedCanvas = (eyeTracking && (eyeDx !== 0 || eyeDy !== 0) && (activeAsset.animName === 'idle' || activeAsset.animName === 'idle-old'))
+    const canEyeShift = Boolean(companion.capabilities?.eyeShift)
+    const shiftedCanvas = (canEyeShift && eyeTracking && (eyeDx !== 0 || eyeDy !== 0) && (activeAsset.animName === 'idle' || activeAsset.animName === 'idle-old'))
       ? getEyeShiftedCanvas(
-          activeAsset.isStrip ? (activeAsset.isHeadphones ? `hp:${activeAsset.animName}` : activeAsset.animName) : (spritesheet || defaultSheetSrc),
+          activeAsset.isStrip ? `${activeAsset.companionId || 'cat'}:${activeAsset.isHeadphones ? `hp:${activeAsset.animName}` : activeAsset.animName}` : (spritesheet || defaultCat.defaultSheetSrc),
           img,
           cellWidth,
           cellHeight,
@@ -1055,6 +1116,7 @@ export default function SpriteAnimator({
     displayWidth,
     displayHeight,
     eyeTracking,
+    companion.capabilities?.eyeShift,
     eyeDx,
     eyeDy,
     spritesheet,

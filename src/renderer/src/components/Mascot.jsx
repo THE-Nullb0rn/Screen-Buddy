@@ -1,7 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import './Mascot.css'
 import SpriteAnimator, { SPEED_FACTORS } from './SpriteAnimator'
-import animsManifest from '../assets/cat-sprite/anims/anims.json'
+import { getCompanion, resolveCompanionAnim } from '../companions/index.js'
+import {
+  evaluateHeelFollow,
+  shouldTriggerHeelHeadTilt,
+  canRunZoomies,
+  nextZoomiesDelayMs,
+  planZoomiesRun,
+  evaluateDogReactionCooldown,
+  HEEL_SITWAG_DELAY_MS,
+} from '../dogBehavior.js'
 import { useMood, moodModifiers, MOOD_EMOJIS } from '../hooks/useMood'
 import { isFocusReactionEligible, pickFocusReactionAnimation } from '../focusReaction'
 import { evaluateNeedEscalation, getNeedEscalationThresholds } from '../needEscalation'
@@ -93,17 +102,15 @@ const FALLBACK_HEIGHT = SPRITE_HEIGHT
 const SLEEP_AFTER_MS = 2 * 60 * 1000
 const SLEEP_CHANCE = 0.4
 
-export const ONE_SHOT_ANIMATIONS = new Set(['yawn', 'pounce', 'crouch', 'crouchpounce', 'jump', 'wakeup', 'gift', 'knockoff', 'annoyed', 'sad', 'standup', 'sitdown', 'stretch', 'lookaround', 'tailflick', 'eat', 'drink'])
+export const ONE_SHOT_ANIMATIONS = new Set(['yawn', 'pounce', 'crouch', 'crouchpounce', 'jump', 'wakeup', 'gift', 'knockoff', 'annoyed', 'sad', 'standup', 'sitdown', 'stretch', 'lookaround', 'tailflick', 'eat', 'drink', 'headtilt', 'playbow', 'land'])
 
-export function getAnimationDuration(name, speed = 'normal', holdMs = 800) {
-  let animName = name
-  if (animName === 'crouch' || animName === 'pounce') {
-    animName = 'crouchpounce'
-  }
-  const anim = animsManifest?.animations?.[animName]
-  const speedFactor = typeof speed === 'number' ? speed : (SPEED_FACTORS[speed] || 1)
+export function getAnimationDuration(name, speed = 'normal', holdMs = 800, companionId = 'cat') {
+  const companion = getCompanion(companionId)
+  const { anim: animName, fpsMultiplier } = resolveCompanionAnim(companion.id, name)
+  const anim = companion.animsManifest?.animations?.[animName]
+  const speedFactor = (typeof speed === 'number' ? speed : (SPEED_FACTORS[speed] || 1)) * (fpsMultiplier || 1)
   if (anim && anim.frames && anim.fps) {
-    const extraHold = animName === 'wakeup' ? 250 : (animName === 'standup' || animName === 'sitdown') ? 0 : holdMs
+    const extraHold = animName === 'wakeup' ? 250 : (animName === 'standup' || animName === 'sitdown' || animName === 'land') ? 0 : holdMs
     return Math.round((anim.frames / (anim.fps * speedFactor)) * 1000 + extraHold)
   }
   return 2000
@@ -203,6 +210,15 @@ export function getIdleWeights(mood = null, energy = 100, date = new Date(), opt
   }
 
   // ── Requirement gates ──
+  const companion = getCompanion(options?.companionId || 'cat')
+  if (!companion.capabilities?.groom) groomWeight = 0
+  if (!companion.capabilities?.tailFlick) tailflickWeight = 0
+  if (companion.id === 'dog') {
+    sadWeight = 0
+    annoyedWeight = 0
+    playWeight = 0
+  }
+
   const canNap = energy < 40 || mood === 'Sleepy' || period === 'night'
   if (!canNap) napElsewhereWeight = 0
 
@@ -355,6 +371,10 @@ export default function Mascot({
     window.__sbPerfCounters.mascotRenders++
   }
 
+  const companion = getCompanion(settings?.companion)
+  const companionRef = useRef(companion)
+  companionRef.current = companion
+
   const isDebug = Boolean(developerMode) || process.env.NODE_ENV === 'development' || (typeof process !== 'undefined' && process.env?.SCREEN_BUDDY_DEBUG === '1')
   const isDebugRef = useRef(isDebug)
   isDebugRef.current = isDebug
@@ -497,6 +517,16 @@ export default function Mascot({
   // Calm window after pet & call walk timeout refs
   const calmUntilRef = useRef(0)
   const callWalkTimeoutRef = useRef(null)
+
+  // Dog behavior refs (heel-follow, zoomies, reactions)
+  const heelSitwagTimeoutRef = useRef(null)
+  const zoomiesTimeoutRef = useRef(null)
+  const zoomiesPantTimeoutRef = useRef(null)
+  const heelSeatedRef = useRef(false)
+  const lastHeelCursorXRef = useRef(null)
+  const lastDogHeadTiltRef = useRef(0)
+  const lastDogPlayBowRef = useRef(0)
+  const prevCompanionIdRef = useRef(companion.id)
 
   // Idle variant alternating between 'old' (2-frame blink) and 'new' (6-frame ear twitch)
   const [idleVariant, setIdleVariant] = useState('old')
@@ -2279,7 +2309,7 @@ export default function Mascot({
       return
     }
 
-    const played = playSound('meow', {
+  const played = playSound(companionRef.current.voiceSound || 'meow', {
       settings: settingsRef.current,
       paused,
       isAsleep: poseRef.current === 'sleep',
@@ -2291,6 +2321,9 @@ export default function Mascot({
       isOverride,
       cooldownMs,
     })
+    if (played && companionRef.current.id === 'dog' && poseRef.current === 'idle') {
+      playOneShotRef.current?.('bark')
+    }
     if (played) {
       lastMeowTimeRef.current = Date.now()
       if (isDebugRef.current) {
@@ -2863,12 +2896,20 @@ export default function Mascot({
             setY(ny)
             dragTargetRef.current = { ...posRef.current }
             setFalling(false)
-            poseRef.current = 'idle'
-            setPose('idle')
             triggerAccentRef.current('is-squash')
             setRoamEpoch((n) => n + 1)
             fallRafRef.current = null
             fallHandleRef.current = null
+            const landAnim = companionRef.current.landAnim
+            if (landAnim && playOnceAnimationRef.current) {
+              playOnceAnimationRef.current(null, landAnim, () => {
+                poseRef.current = 'idle'
+                setPose('idle')
+              })
+            } else {
+              poseRef.current = 'idle'
+              setPose('idle')
+            }
           },
           onAbort: () => {
             setFalling(false)
@@ -3505,6 +3546,7 @@ export default function Mascot({
               const inEdgeZone = posRef.current.x >= trueRightEdge - KNOCKOFF_EDGE_DIST_PX
               const now = Date.now()
               if (
+                companionRef.current.capabilities?.knockOff &&
                 inEdgeZone &&
                 now - lastKnockoffRef.current >= KNOCKOFF_COOLDOWN_MS &&
                 Math.random() < KNOCKOFF_ARRIVE_CHANCE
@@ -3693,7 +3735,7 @@ export default function Mascot({
       const now = Date.now()
       const moodActive = moodEnabledRef.current
       const isPeakMood = !moodActive || (moodRef.current === 'Happy' && (statsRef.current?.affection ?? 0) >= GIFT_MIN_AFFECTION)
-      const canGift = now - lastGiftRef.current >= GIFT_COOLDOWN_MS
+      const canGift = companionRef.current.capabilities?.gift && (now - lastGiftRef.current >= GIFT_COOLDOWN_MS)
       if (isPeakMood && canGift && Math.random() < GIFT_CHANCE) {
         lastGiftRef.current = now
         lastIdleBehaviorRef.current = 'gift'
@@ -3709,7 +3751,7 @@ export default function Mascot({
       if (!geom) return 1000
       const trueRightEdge = geom.maxCatX
       const inEdgeZone = posRef.current.x >= trueRightEdge - KNOCKOFF_EDGE_DIST_PX
-      const canKnockoff = now - lastKnockoffRef.current >= KNOCKOFF_COOLDOWN_MS
+      const canKnockoff = companionRef.current.capabilities?.knockOff && (now - lastKnockoffRef.current >= KNOCKOFF_COOLDOWN_MS)
       if (inEdgeZone && canKnockoff && Math.random() < KNOCKOFF_IDLE_CHANCE) {
         lastKnockoffRef.current = now
         lastIdleBehaviorRef.current = 'knockoff'
@@ -3788,7 +3830,10 @@ export default function Mascot({
       }
 
       const isStayPut = Boolean(stayPutRef.current)
-      const allWeights = getIdleWeights(moodRef.current, statsRef.current?.energy ?? 100, new Date(), { stayPut: isStayPut })
+      const allWeights = getIdleWeights(moodRef.current, statsRef.current?.energy ?? 100, new Date(), {
+        stayPut: isStayPut,
+        companionId: companionRef.current.id,
+      })
       let pool = allWeights
       if (isBored && !isStayPut) {
         const movementIds = new Set(['patrol', 'walk_then_act', 'stretch_in_place'])
@@ -3888,6 +3933,7 @@ export default function Mascot({
       kind: 'reaction_chase',
     })
     if (
+      !companionRef.current.capabilities?.pounceAtCursor ||
       !chaseAnimPerm.allowed ||
       isChainActiveRef.current ||
       poseRef.current !== 'idle' ||
@@ -4579,12 +4625,20 @@ export default function Mascot({
           setY(ny)
           dragTargetRef.current = { ...posRef.current }
           setFalling(false)
-          poseRef.current = 'idle'
-          setPose('idle')
           triggerAccentRef.current('is-squash')
           setRoamEpoch((n) => n + 1)
           fallRafRef.current = null
           fallHandleRef.current = null
+          const landAnim = companionRef.current.landAnim
+          if (landAnim && playOnceAnimationRef.current) {
+            playOnceAnimationRef.current(null, landAnim, () => {
+              poseRef.current = 'idle'
+              setPose('idle')
+            })
+          } else {
+            poseRef.current = 'idle'
+            setPose('idle')
+          }
         },
         onAbort: () => {
           setFalling(false)
@@ -4928,6 +4982,10 @@ export default function Mascot({
         clearTimeout(leftClickTimerRef.current)
         leftClickTimerRef.current = null
         lastLeftClickRef.current = { time: 0, x: 0, y: 0 }
+        if (companionRef.current.capabilities?.playBow && evaluateDogReactionCooldown({ lastReactionAt: lastDogPlayBowRef.current, nowMs: now })) {
+          lastDogPlayBowRef.current = now
+          playOneShotRef.current?.('playbow')
+        }
         if (doubleClickAction !== 'none') {
           executeDoubleClickAction(doubleClickAction)
         }
@@ -5201,6 +5259,10 @@ export default function Mascot({
         setIsHoveringHead(true)
         lastInteractRef.current = Date.now()
         onPetStart?.()
+        if (companionRef.current.capabilities?.playBow && evaluateDogReactionCooldown({ lastReactionAt: lastDogPlayBowRef.current, nowMs: Date.now() })) {
+          lastDogPlayBowRef.current = Date.now()
+          playOneShotRef.current?.('playbow')
+        }
         if (Math.random() < 0.40) {
           playMeowRef.current?.('pet')
         }
@@ -5693,7 +5755,7 @@ export default function Mascot({
         return b
       },
       anim: (name) => {
-        if (!animsManifest?.animations?.[name]) {
+        if (!companionRef.current.animsManifest?.animations?.[name] && !companionRef.current.animAliases?.[name]) {
           console.warn(`[life] anim: unknown animation '${name}'`)
           return false
         }
@@ -5906,7 +5968,10 @@ export default function Mascot({
       kind: 'reaction_media',
     }).allowed
   )
-  const effectiveHeadphones = headphonesOverride !== null ? headphonesOverride : mediaListeningAllowed
+  const effectiveHeadphones = Boolean(
+    companion.capabilities?.headphones &&
+    (headphonesOverride !== null ? headphonesOverride : mediaListeningAllowed)
+  )
 
   let stateClass = 'is-idle'
   if (moving) stateClass = 'is-walking'
@@ -5993,16 +6058,28 @@ export default function Mascot({
     animationName = 'knockoff'
     flipped = false
   } else if (displayPose === 'idle') {
-    animationName = idleVariant === 'new' ? 'idle' : 'idle-old'
+    if (companion.id === 'dog') {
+      if (hungerState === 'ACTIVE') {
+        animationName = 'hungry'
+      } else if (thirstState === 'ACTIVE') {
+        animationName = 'thirsty'
+      } else if (mediaListeningAllowed) {
+        animationName = companion.musicAnim || 'sitwag'
+      } else {
+        animationName = 'idle'
+      }
+    } else {
+      animationName = idleVariant === 'new' ? 'idle' : 'idle-old'
+    }
     flipped = false
-  } else if (animsManifest?.animations && displayPose in animsManifest.animations) {
+  } else if (companion.animsManifest?.animations && displayPose in companion.animsManifest.animations) {
     animationName = displayPose
     flipped = false
   } else if (['groom', 'yawn', 'proud', 'wakeup'].includes(displayPose)) {
     animationName = displayPose
     flipped = false
   } else {
-    animationName = idleVariant === 'new' ? 'idle' : 'idle-old'
+    animationName = (companion.id === 'cat' && idleVariant !== 'new') ? 'idle-old' : 'idle'
     flipped = false
   }
 
@@ -6041,29 +6118,233 @@ export default function Mascot({
     }).allowed
   )
 
+  const isHeelFollowEligible = Boolean(
+    !reduceResourceUsage &&
+    companion.capabilities?.heelFollow &&
+    settings?.dogFollowCursor !== false &&
+    !paused &&
+    !stayPut &&
+    !dragging &&
+    !falling &&
+    !pomodoroCelebrating &&
+    chatState === 'idle' &&
+    !isReminder &&
+    !isCareActive &&
+    displayPose !== 'sleep'
+  )
+
+  const isCursorPollingActive = isEyeTrackingEligible || isHeelFollowEligible
+
+  // Companion switch: reset animation to idle, cancel old companion timers, keep position & needs
+  useEffect(() => {
+    if (prevCompanionIdRef.current === companion.id) return
+    prevCompanionIdRef.current = companion.id
+
+    clearTimeout(knockoffDelayTimeoutRef.current)
+    knockoffDelayTimeoutRef.current = null
+    clearTimeout(heelSitwagTimeoutRef.current)
+    heelSitwagTimeoutRef.current = null
+    clearTimeout(zoomiesTimeoutRef.current)
+    zoomiesTimeoutRef.current = null
+    clearTimeout(zoomiesPantTimeoutRef.current)
+    zoomiesPantTimeoutRef.current = null
+    heelSeatedRef.current = false
+    lastHeelCursorXRef.current = null
+
+    cancelIdleAndOneShotRef.current?.()
+    if (walkTweenRef.current) {
+      walkTweenRef.current = null
+      setWalkMs(0)
+      setWalkSpeedRate(1)
+    }
+    if (!draggingRef.current && !fallingRef.current && poseRef.current !== 'sleep') {
+      poseRef.current = 'idle'
+      setPose('idle')
+    }
+    setHeadphonesOverride(null)
+    setRoamEpoch((n) => n + 1)
+  }, [companion.id])
+
+  // Dog reaction: headtilt once when a notification or reminder bubble appears
+  const prevBubbleVisibleRef = useRef(false)
+  useEffect(() => {
+    const bubbleNow = Boolean(isReminder || notificationVisible)
+    const wasVisible = prevBubbleVisibleRef.current
+    prevBubbleVisibleRef.current = bubbleNow
+    if (!bubbleNow || wasVisible) return
+    if (!companionRef.current.capabilities?.headTilt) return
+    if (pausedRef.current || draggingRef.current || fallingRef.current || poseRef.current === 'sleep') return
+    const now = Date.now()
+    if (!evaluateDogReactionCooldown({ lastReactionAt: lastDogHeadTiltRef.current, nowMs: now })) return
+    lastDogHeadTiltRef.current = now
+    playOneShotRef.current?.('headtilt')
+  }, [isReminder, notificationVisible])
+
+  // Dog zoomies scheduler: random 4-10 min while awake and idle
+  useEffect(() => {
+    if (!companion.capabilities?.zoomies || settings?.dogZoomies === false) {
+      clearTimeout(zoomiesTimeoutRef.current)
+      zoomiesTimeoutRef.current = null
+      clearTimeout(zoomiesPantTimeoutRef.current)
+      zoomiesPantTimeoutRef.current = null
+      return undefined
+    }
+
+    let cancelled = false
+    const scheduleNext = () => {
+      if (cancelled) return
+      clearTimeout(zoomiesTimeoutRef.current)
+      zoomiesTimeoutRef.current = setTimeout(() => {
+        if (cancelled) return
+        const allowed = canRunZoomies({
+          enabled: settingsRef.current?.dogZoomies !== false,
+          capability: Boolean(companionRef.current.capabilities?.zoomies),
+          isAwake: poseRef.current !== 'sleep',
+          isIdle: poseRef.current === 'idle' && !oneShotPoseRef.current && !walkTweenRef.current,
+          isTyping: poseRef.current === 'typing' || poseRef.current === 'typingfast',
+          isMusicPlaying: mediaPlayingRef.current,
+          chatOpen: chatStateRef.current !== 'idle',
+          hasActiveCard: activeCardTierRef.current !== 'none',
+          isTreatment: isBigTreatmentRef.current,
+          isStayPut: stayPutRef.current,
+          isPaused: pausedRef.current,
+          isLocked: Boolean(isSystemIdle),
+          isDragging: draggingRef.current || dragPointerDownRef.current,
+          isFalling: fallingRef.current || Boolean(fallRafRef.current),
+        })
+        if (allowed && performMovementRef.current) {
+          const geom = displayGeometryRef.current
+          const minX = geom?.minCatX ?? 80
+          const maxX = geom?.maxCatX ?? 1840
+          const speedFactor = SPEED_FACTORS[catAnimationSpeedRef.current] || 1
+          const plan = planZoomiesRun({
+            dogX: posRef.current.x,
+            minX,
+            maxX,
+            walkSpeedPxPerSec: 120 * speedFactor,
+          })
+          cancelIdleAndOneShotRef.current?.()
+          performMovementRef.current({
+            anim: 'run',
+            distanceOrTarget: { targetX: plan.targetX },
+            forcedDir: plan.flipped ? 'left' : 'right',
+            speedRange: [plan.speedPxPerSec, plan.speedPxPerSec],
+            kind: 'roam',
+            onArrive: () => {
+              poseRef.current = 'sitwag'
+              setPose('sitwag')
+              clearTimeout(zoomiesPantTimeoutRef.current)
+              zoomiesPantTimeoutRef.current = setTimeout(() => {
+                zoomiesPantTimeoutRef.current = null
+                if (poseRef.current === 'sitwag') {
+                  poseRef.current = 'idle'
+                  setPose('idle')
+                }
+              }, plan.pantDurationMs)
+            },
+          })
+        }
+        scheduleNext()
+      }, nextZoomiesDelayMs())
+    }
+
+    scheduleNext()
+    return () => {
+      cancelled = true
+      clearTimeout(zoomiesTimeoutRef.current)
+      zoomiesTimeoutRef.current = null
+      clearTimeout(zoomiesPantTimeoutRef.current)
+      zoomiesPantTimeoutRef.current = null
+    }
+  }, [companion.id, companion.capabilities?.zoomies, settings?.dogZoomies, isSystemIdle])
+
   useEffect(() => {
     if (window.api?.setEyeTrackingActive) {
-      window.api.setEyeTrackingActive(isEyeTrackingEligible)
+      window.api.setEyeTrackingActive(isCursorPollingActive)
     }
     return () => {
       if (window.api?.setEyeTrackingActive) {
         window.api.setEyeTrackingActive(false)
       }
     }
-  }, [isEyeTrackingEligible])
+  }, [isCursorPollingActive])
 
   useEffect(() => {
-    if (!isEyeTrackingEligible) {
+    if (!isCursorPollingActive) {
       setCursorOffset(null)
       return undefined
     }
     const unsub = window.api?.on?.('mascot:cursor-offset', (offset) => {
-      setCursorOffset(offset)
+      if (isEyeTrackingEligible) {
+        setCursorOffset(offset)
+      }
+      if (!isHeelFollowEligible || !offset || typeof offset.x !== 'number') return
+
+      const cursorX = posRef.current.x + offset.x
+      const prevCursorX = lastHeelCursorXRef.current
+      const cursorMoved = prevCursorX !== null && Math.abs(cursorX - prevCursorX) > 20
+      lastHeelCursorXRef.current = cursorX
+
+      const now = Date.now()
+      if (shouldTriggerHeelHeadTilt({
+        enabled: settingsRef.current?.dogFollowCursor !== false,
+        capability: Boolean(companionRef.current.capabilities?.heelFollow),
+        isSeatedAfterHeel: heelSeatedRef.current,
+        cursorMoved,
+        isAwake: poseRef.current !== 'sleep',
+        isIdle: (poseRef.current === 'idle' || poseRef.current === 'sitwag') && !oneShotPoseRef.current && !walkTweenRef.current,
+        isBlocked: pausedRef.current || stayPutRef.current || draggingRef.current || fallingRef.current || chatStateRef.current !== 'idle',
+        lastHeadTiltAt: lastDogHeadTiltRef.current,
+        nowMs: now,
+      })) {
+        heelSeatedRef.current = false
+        lastDogHeadTiltRef.current = now
+        playOneShotRef.current?.('headtilt')
+      }
+
+      const geom = displayGeometryRef.current
+      const decision = evaluateHeelFollow({
+        enabled: settingsRef.current?.dogFollowCursor !== false,
+        capability: Boolean(companionRef.current.capabilities?.heelFollow),
+        cursorX,
+        dogX: posRef.current.x,
+        minX: geom?.minCatX ?? 80,
+        maxX: geom?.maxCatX ?? 1840,
+        isAwake: poseRef.current !== 'sleep',
+        isIdle: (poseRef.current === 'idle' || poseRef.current === 'sitwag') && !oneShotPoseRef.current && !walkTweenRef.current,
+        isBlocked: pausedRef.current || stayPutRef.current || draggingRef.current || fallingRef.current || chatStateRef.current !== 'idle' || isCareActionRef.current || isReminderRef.current,
+      })
+
+      if (decision.shouldFollow && performMovementRef.current) {
+        heelSeatedRef.current = false
+        clearTimeout(heelSitwagTimeoutRef.current)
+        heelSitwagTimeoutRef.current = null
+        cancelIdleAndOneShotRef.current?.()
+        performMovementRef.current({
+          anim: 'walk',
+          distanceOrTarget: { targetX: decision.targetX },
+          forcedDir: decision.flipped ? 'left' : 'right',
+          kind: 'roam',
+          onArrive: () => {
+            heelSeatedRef.current = true
+            poseRef.current = 'idle'
+            setPose('idle')
+            clearTimeout(heelSitwagTimeoutRef.current)
+            heelSitwagTimeoutRef.current = setTimeout(() => {
+              heelSitwagTimeoutRef.current = null
+              if (heelSeatedRef.current && poseRef.current === 'idle' && !walkTweenRef.current) {
+                poseRef.current = 'sitwag'
+                setPose('sitwag')
+              }
+            }, HEEL_SITWAG_DELAY_MS)
+          },
+        })
+      }
     })
     return () => {
       unsub?.()
     }
-  }, [isEyeTrackingEligible])
+  }, [isCursorPollingActive, isEyeTrackingEligible, isHeelFollowEligible])
 
   // ── Coordinates and Transitions for Center-Screen MovementBreak ───────────
   const screenW = displayGeometry?.workArea?.width ?? window.innerWidth
@@ -6217,21 +6498,21 @@ export default function Mascot({
           ...(effectiveIsBigTreatment || isNormalJump ? { transformOrigin: 'center bottom' } : {})
         }}
       >
-        {/* Hover hit-box over the cat's head for petting */}
+        {/* Hover hit-box over the companion's head for petting */}
         <div
           className="mascot-head-hitbox"
           style={{
             position: 'absolute',
-            top: '45.4%',
-            left: '27.3%',
-            width: '66%',
-            height: '37%',
+            top: companion.geometry?.headHitbox?.top || '45.4%',
+            left: companion.geometry?.headHitbox?.left || '27.3%',
+            width: companion.geometry?.headHitbox?.width || '66%',
+            height: companion.geometry?.headHitbox?.height || '37%',
             zIndex: 10,
           }}
           onPointerEnter={handleHeadPointerEnter}
           onPointerMove={handleHeadPointerMove}
           onPointerLeave={handleHeadPointerLeave}
-          title="Pet me!"
+          title={companion.uiStrings?.petTitle || 'Pet me!'}
         />
         <div
           className="mascot-opacity-wrap"
@@ -6239,8 +6520,9 @@ export default function Mascot({
         >
           <SpriteAnimator
             animation={animationName}
+            companionId={companion.id}
             flipped={flipped}
-            loop={effectiveIsBigTreatment || (!ONE_SHOT_ANIMATIONS.has(animationName) && animsManifest?.animations?.[animationName]?.mode !== 'once')}
+            loop={effectiveIsBigTreatment || (!ONE_SHOT_ANIMATIONS.has(animationName) && companion.animsManifest?.animations?.[animationName]?.mode !== 'once')}
             useHeadphones={effectiveHeadphones}
             isDebug={isDebug}
             onAnimationEnd={handleAnimationEnd}

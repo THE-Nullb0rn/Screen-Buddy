@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { Card, MasonryGrid, Row, Toggle, Button } from '../ui'
+import { useCompanion } from '../../../companions/index.js'
 import UpdatePanel, { formatLastChecked } from '../UpdatePanel'
 import {
   RefreshCw,
@@ -27,6 +28,7 @@ export default function AdvancedTab({
   capabilities,
   initialSettingsPath = '',
 }) {
+  const companion = useCompanion(settings.companion)
   const [settingsPath, setSettingsPath] = useState(initialSettingsPath)
   const [copied, setCopied] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
@@ -37,7 +39,7 @@ export default function AdvancedTab({
     : 'Launch automatically on desktop login'
   const delayStartupHint = autostartDisabled
     ? (capabilities?.autostart?.reason || 'Available in the installed app')
-    : 'Wait 10 seconds after login before showing the cat (applies to autostart only)'
+    : companion.sp('Wait 10 seconds after login before showing the cat (applies to autostart only)')
 
   useEffect(() => {
     if (initialSettingsPath) {
@@ -200,7 +202,7 @@ export default function AdvancedTab({
         <Row
           icon={Zap}
           label="Animation FPS"
-          hint="Target framerate for cat animation loop"
+          hint={companion.sp('Target framerate for cat animation loop')}
         >
           <div className="sb-segmented-group">
             {fpsOptions.map((fps) => (

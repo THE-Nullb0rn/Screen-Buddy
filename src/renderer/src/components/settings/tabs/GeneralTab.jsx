@@ -1,8 +1,10 @@
 import React from 'react'
 import { Card, MasonryGrid, Row, Toggle, Slider, Button } from '../ui'
+import { useCompanion } from '../../../companions/index.js'
 import { Power, Pause, RefreshCw, Volume2, Volume, MessageSquare } from 'lucide-react'
 
 export default function GeneralTab({ settings, saveSettingsPatch, capabilities, appInfo = null }) {
+  const companion = useCompanion(settings.companion)
   const autostartDisabled = capabilities?.autostart?.available === false
   const autostartHint = autostartDisabled
     ? (capabilities?.autostart?.reason || 'Available in the installed app')
@@ -95,13 +97,13 @@ export default function GeneralTab({ settings, saveSettingsPatch, capabilities, 
         </Row>
         <Row
           icon={MessageSquare}
-          label="Cat voice / meows"
-          hint="Play meow sounds when interacting with the cat"
+          label={companion.sp('Cat voice / meows')}
+          hint={companion.sp('Play meow sounds when interacting with the cat')}
         >
           <Toggle
             checked={Boolean(settings.catVoiceSounds)}
             onChange={(e) => saveSettingsPatch({ catVoiceSounds: e.target.checked })}
-            ariaLabel="Cat voice / meows"
+            ariaLabel={companion.sp('Cat voice / meows')}
           />
         </Row>
       </Card>
@@ -125,7 +127,7 @@ export default function GeneralTab({ settings, saveSettingsPatch, capabilities, 
         <Row
           icon={Pause}
           label="Stay put"
-          hint="Keep the cat in place and prevent autonomous walking"
+          hint={companion.sp('Keep the cat in place and prevent autonomous walking')}
         >
           <Toggle
             checked={Boolean(stayPut)}

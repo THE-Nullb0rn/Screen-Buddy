@@ -124,6 +124,7 @@ const {
   resolveOverlayWindowPosition,
   computeBubblePosition,
 } = require('./displayGeometry')
+const { getCompanionMeta } = require('./companionsMeta')
 
 // Electron single-instance guard — prevent duplicate processes.
 const gotLock = app.requestSingleInstanceLock()
@@ -1928,19 +1929,21 @@ function buildGeminiSystemInstruction(currentSettings) {
   if (tone === 'formal') toneInstruction = "Use a polite, formal, and direct tone."
   else if (tone === 'friendly') toneInstruction = "Use a warm, enthusiastic, and cheerful tone."
 
+  const companionMeta = getCompanionMeta(currentSettings?.companion)
   const catPersonality = currentSettings?.chatUseCatPersonality !== false
   const useEmojis = currentSettings?.chatUseEmojis !== false
 
   let catTouch = ""
   if (catPersonality) {
-    const emojiPart = useEmojis ? "or a paw emoji 🐾" : "such as *purr* or *meow*"
-    catTouch = ` Include a small cat touch in EVERY reply (a meow, a purr, ${emojiPart}, at the start or end) while keeping the answer itself accurate and complete.`
+    catTouch = useEmojis
+      ? companionMeta.chatPrompt.personalityWithEmoji
+      : companionMeta.chatPrompt.personalityNoEmoji
   } else if (!useEmojis) {
     catTouch = " Do not use emojis in your response."
   }
 
   return (
-    "You are a small black cat desktop companion. " +
+    companionMeta.chatPrompt.intro + " " +
     lengthInstruction + " " + toneInstruction +
     catTouch +
     " If you don't know something, say so plainly. Always reply in English, even if the user writes in another language."
@@ -2605,7 +2608,8 @@ async function positionBubbleWindow() {
     const bw = currentBubbleW;
     const bh = currentBubbleH;
 
-    const computed = computeBubblePosition(catDisplay, catX, catY, bw, bh, currentWindowMode);
+    const companionGeom = getCompanionMeta(settings?.companion).geometry;
+    const computed = computeBubblePosition(catDisplay, catX, catY, bw, bh, currentWindowMode, companionGeom);
     let targetX = Math.round(computed.x);
     let targetY = Math.round(computed.y);
 
@@ -4892,8 +4896,10 @@ function registerIpcHandlers() {
     eyeTrackingBusy = false
   }
 
+  const wantsCursorPolling = (s) => Boolean(s?.eyeTracking || (s?.companion === 'dog' && s?.dogFollowCursor !== false))
+
   startEyeTrackingPolling = function () {
-    if (!settings || !settings.eyeTracking || settings.reduceResourceUsage) return
+    if (!settings || !wantsCursorPolling(settings) || settings.reduceResourceUsage) return
     if (eyeTrackingTimer) return
 
     const poll = async () => {
@@ -5060,7 +5066,7 @@ function registerIpcHandlers() {
 
   ipcMain.on('mascot:eye-tracking-active', (_event, active) => {
     isRendererEyeTrackingActive = Boolean(active)
-    if (active && settings?.eyeTracking) {
+    if (active && wantsCursorPolling(settings)) {
       startEyeTrackingPolling()
     } else {
       stopEyeTrackingPolling()

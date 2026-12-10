@@ -281,6 +281,7 @@ const DEFAULT_SETTINGS = {
   autoCheckUpdates: true,
 
   // ── Appearance ──
+  companion: 'cat',
   catStyle: 'black-cat',
   catSize: 100,
   catOpacity: 100,
@@ -297,6 +298,8 @@ const DEFAULT_SETTINGS = {
   doubleClickAction: 'chat',
   rightDoubleClickAction: 'settings',
   catRemarks: true,
+  dogFollowCursor: true,
+  dogZoomies: true,
   shortcutCallCat: process.platform === 'win32' ? 'Ctrl+Alt+Shift+C' : 'Ctrl+Alt+C',
   shortcutTogglePause: 'Ctrl+Alt+P',
   shortcutChat: process.platform === 'win32' ? 'Ctrl+Alt+C' : 'Ctrl+Super+C',
@@ -526,6 +529,10 @@ function loadSettings() {
         delete saved.notificationPosition
         needsSave = true
       }
+      if (saved.companion === undefined || !['cat', 'dog'].includes(saved.companion)) {
+        saved.companion = 'cat'
+        needsSave = true
+      }
       if (saved.developerMode) {
         process.env.SCREEN_BUDDY_DEBUG = '1'
       }
@@ -637,6 +644,8 @@ function validateSettingsUpdate(patch) {
       case 'clickToInteract':
       case 'dragBehavior':
       case 'catRemarks':
+      case 'dogFollowCursor':
+      case 'dogZoomies':
       case 'hungerEnabled':
       case 'hungerNotify':
       case 'hungerPauseSleeping':
@@ -838,8 +847,17 @@ function validateSettingsUpdate(patch) {
         break
       }
 
+      case 'companion': {
+        if (typeof value === 'string' && ['cat', 'dog'].includes(value)) {
+          sanitized.companion = value
+        } else {
+          debugLog('companion', 'must be cat or dog')
+        }
+        break
+      }
+
       case 'catStyle': {
-        if (typeof value === 'string' && ['black-cat'].includes(value)) {
+        if (typeof value === 'string' && ['black-cat', 'shih-tzu'].includes(value)) {
           sanitized.catStyle = value
         } else {
           debugLog('catStyle', 'invalid cat style')

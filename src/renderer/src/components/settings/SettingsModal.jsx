@@ -3,6 +3,7 @@ import {
   Settings,
   Palette,
   Cat,
+  Dog,
   Bell,
   MessageCircle,
   Sparkles,
@@ -13,8 +14,7 @@ import {
   Check,
 } from 'lucide-react'
 
-import bannerImg from '../../assets/settings/banner.webp'
-import sidebarCatImg from '../../assets/settings/sidebar-cat.webp'
+import { useCompanion } from '../../companions/index.js'
 
 import GeneralTab from './tabs/GeneralTab'
 import AppearanceTab from './tabs/AppearanceTab'
@@ -111,6 +111,8 @@ export default function SettingsModal({
 }) {
   const [settings, setSettings] = useState(initialSettings)
   const [activeTab, setActiveTab] = useState('general')
+  const companion = useCompanion(settings?.companion)
+  const CompanionIcon = companion.id === 'dog' ? Dog : Cat
   const [saveStatus, setSaveStatus] = useState(null) // 'saved' | null
   const [saveError, setSaveError] = useState(null)
   const [updateState, setUpdateState] = useState(initialUpdateState)
@@ -344,7 +346,7 @@ export default function SettingsModal({
         {/* Brand row */}
         <div className="sb-sidebar__brand">
           <div className="sb-sidebar__brand-avatar" aria-hidden="true">
-            <Cat size={20} className="sb-sidebar__brand-cat" />
+            <CompanionIcon size={20} className="sb-sidebar__brand-cat" />
           </div>
           <div className="sb-sidebar__brand-text">
             <h1 className="sb-sidebar__title">Screen Buddy</h1>
@@ -387,7 +389,7 @@ export default function SettingsModal({
         <div className="sb-sidebar__footer">
           <div className="sb-sidebar__cat-img-wrapper">
             <img
-              src={sidebarCatImg}
+              src={companion.sidebarSrc}
               alt=""
               aria-hidden="true"
               className="sb-sidebar__cat-img"
@@ -405,7 +407,7 @@ export default function SettingsModal({
         {/* Header Banner */}
         <header className="sb-banner">
           <img
-            src={bannerImg}
+            src={companion.bannerSrc}
             alt=""
             aria-hidden="true"
             className="sb-banner__img"

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { Card, MasonryGrid, Row, Toggle, Slider, Select, TextInput, Button, StatusLine } from '../ui'
+import { useCompanion } from '../../../companions/index.js'
 import {
   Sparkles,
   Bot,
@@ -34,6 +35,7 @@ const TONE_OPTIONS = [
 ]
 
 export default function ChatTab({ settings, saveSettingsPatch }) {
+  const companion = useCompanion(settings.companion)
   const currentSavedModel = settings.geminiModel || 'gemini-3.5-flash-lite'
   const isCustomModel = currentSavedModel !== 'gemini-3.5-flash-lite'
 
@@ -344,13 +346,13 @@ export default function ChatTab({ settings, saveSettingsPatch }) {
         </Row>
         <Row
           icon={Sparkles}
-          label="Cat personality"
-          hint="Add light feline mannerisms to conversations"
+          label={companion.sp('Cat personality')}
+          hint={companion.id === 'dog' ? 'Add light canine mannerisms to conversations' : 'Add light feline mannerisms to conversations'}
         >
           <Toggle
             checked={settings.chatUseCatPersonality !== false}
             onChange={(e) => saveSettingsPatch({ chatUseCatPersonality: e.target.checked })}
-            ariaLabel="Cat personality"
+            ariaLabel={companion.sp('Cat personality')}
           />
         </Row>
         <Row
@@ -366,13 +368,13 @@ export default function ChatTab({ settings, saveSettingsPatch }) {
         </Row>
         <Row
           icon={Bot}
-          label="Cat animations during chat"
+          label={companion.sp('Cat animations during chat')}
           hint="Play companion gestures and reactions while chatting"
         >
           <Toggle
             checked={settings.chatCatAnimations !== false}
             onChange={(e) => saveSettingsPatch({ chatCatAnimations: e.target.checked })}
-            ariaLabel="Cat animations during chat"
+            ariaLabel={companion.sp('Cat animations during chat')}
           />
         </Row>
       </Card>
