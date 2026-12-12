@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react'
-import { getCompanion, resolveCompanionAnim } from '../companions/index.js'
+import { COMPANION_LIST, getCompanion, resolveCompanionAnim } from '../companions/index.js'
 import './SpriteAnimator.css'
 
 const defaultCat = getCompanion('cat')
@@ -118,6 +118,136 @@ export function loadStripImage(url) {
   })
 }
 
+const missingStripLogged = new Set()
+
+export function getFallbackStripCandidates(companionId, failedAnimName) {
+  const companion = getCompanion(companionId)
+  const anims = companion.animsManifest?.animations || {}
+  const loaders = companion.stripLoaders || {}
+  const preferred = ['idle', 'sitwag', 'pet', 'bark', 'walk', ...Object.keys(loaders)]
+  const seen = new Set()
+  const candidates = []
+  for (const name of preferred) {
+    if (!name || name === failedAnimName || seen.has(name)) continue
+    seen.add(name)
+    if (loaders[name] && anims[name]) {
+      candidates.push(name)
+    }
+  }
+  return candidates
+}
+
+export async function loadStripWithFallback(
+  animName,
+  useHeadphones = false,
+  companionId = 'cat',
+  { urlLoader = loadStripUrl, imageLoader = loadStripImage, logOnce = true } = {}
+) {
+  const companion = getCompanion(companionId)
+  const anims = companion.animsManifest?.animations || {}
+  const hpAnims = companion.animsManifest?.headphones || {}
+
+  const tryLoad = async (targetAnim, targetHp) => {
+    const url = await urlLoader(targetAnim, targetHp, companion.id)
+    if (!url) return null
+    const img = await imageLoader(url)
+    if (!img) return null
+    const config = targetHp ? hpAnims[targetAnim] : anims[targetAnim]
+    return {
+      type: 'strip',
+      animName: targetAnim,
+      isHeadphones: Boolean(targetHp),
+      config: config || anims[targetAnim] || null,
+      url,
+      img,
+      isFallback: false,
+    }
+  }
+
+  const primary = await tryLoad(animName, useHeadphones)
+  if (primary) return primary
+
+  if (useHeadphones) {
+    const nonHp = await tryLoad(animName, false)
+    if (nonHp) return { ...nonHp, isFallback: true }
+  }
+
+  const logMissing = (fallbackName) => {
+    const key = `${companion.id}:${animName}`
+    if (!logOnce || !missingStripLogged.has(key)) {
+      if (logOnce) missingStripLogged.add(key)
+      console.warn(`[sprite] MISSING strip companion=${companion.id} name=${animName} fallback=${fallbackName}`)
+    }
+  }
+
+  const candidates = getFallbackStripCandidates(companion.id, animName)
+  for (const cand of candidates) {
+    const res = await tryLoad(cand, false)
+    if (res) {
+      logMissing(cand)
+      return { ...res, isFallback: true }
+    }
+  }
+
+  if (companion.defaultSheetSrc) {
+    logMissing('legacy-sheet')
+    return {
+      type: 'sheet',
+      animName,
+      isHeadphones: false,
+      sheetSrc: companion.defaultSheetSrc,
+      isFallback: true,
+    }
+  }
+
+  logMissing('none')
+  return null
+}
+
+let spriteSelfCheckStarted = false
+export async function runSpriteSelfCheck() {
+  const results = []
+  for (const companion of COMPANION_LIST) {
+    const anims = companion.animsManifest?.animations || {}
+    const defaultCellWidth = companion.animsManifest?.cellWidth || 0
+    let ok = 0
+    const missing = []
+    const badWidth = []
+
+    for (const [name, cfg] of Object.entries(anims)) {
+      const url = await loadStripUrl(name, false, companion.id)
+      if (!url) {
+        missing.push(name)
+        continue
+      }
+      const img = await loadStripImage(url)
+      if (!img || !img.naturalWidth) {
+        missing.push(name)
+        continue
+      }
+      const expectedWidth = (cfg.frames || 1) * (cfg.cellWidth || defaultCellWidth)
+      if (expectedWidth > 0 && img.naturalWidth !== expectedWidth) {
+        badWidth.push(`${name}(${img.naturalWidth}!=${expectedWidth})`)
+        continue
+      }
+      ok += 1
+    }
+
+    console.log(
+      `[sprite-check] companion=${companion.id} ok=${ok} missing=[${missing.join(',')}] badWidth=[${badWidth.join(',')}]`
+    )
+    results.push({ companionId: companion.id, ok, missing, badWidth })
+  }
+  return results
+}
+
+if (typeof window !== 'undefined' && !spriteSelfCheckStarted) {
+  spriteSelfCheckStarted = true
+  setTimeout(() => {
+    runSpriteSelfCheck().catch(() => {})
+  }, 500)
+}
+
 // Shared image cache for old sheets
 const sheetCache = new Map()
 function getOldSheetImage(src, onLoaded) {
@@ -178,15 +308,16 @@ export function resolveAnimation(name, useHeadphones = false, companionId = 'cat
     }
   }
 
-  const { anim: animName, fpsMultiplier } = resolveCompanionAnim(companion.id, name)
+  const { anim: animName, fpsMultiplier, mode: aliasMode } = resolveCompanionAnim(companion.id, name)
 
   // Headphone strip lookup with clean fallback (cat only)
   if (useHeadphones && companion.capabilities?.headphones && manifest?.headphones?.[animName]) {
+    const hpStrip = manifest.headphones[animName]
     return {
       type: 'strip',
       name: animName,
       isHeadphones: true,
-      config: manifest.headphones[animName],
+      config: aliasMode ? { ...hpStrip, mode: aliasMode } : hpStrip,
       fpsMultiplier,
       companionId: companion.id,
     }
@@ -199,7 +330,14 @@ export function resolveAnimation(name, useHeadphones = false, companionId = 'cat
   // Check per-animation strip
   const strip = manifest?.animations?.[animName]
   if (strip) {
-    return { type: 'strip', name: animName, isHeadphones: false, config: strip, fpsMultiplier, companionId: companion.id }
+    return {
+      type: 'strip',
+      name: animName,
+      isHeadphones: false,
+      config: aliasMode ? { ...strip, mode: aliasMode } : strip,
+      fpsMultiplier,
+      companionId: companion.id,
+    }
   }
 
   // Fall back to old sheet (cat only)
@@ -231,6 +369,61 @@ export function getAssetKey(resolved, customSheet = null) {
   }
   const sheetName = customSheet ? 'custom' : (resolved.name || 'default')
   return `sheet:${cId}:${sheetName}${fpsSuffix}`
+}
+
+export const HOLD_MS = 2500
+export const HOLD_EXEMPT_ANIMS = new Set(['sleep', 'drag', 'fall', 'carry'])
+
+export function createHoldWatchdog({
+  holdMs = HOLD_MS,
+  exemptAnims = HOLD_EXEMPT_ANIMS,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+  onFire = null,
+  onExempt = null,
+  logger = console,
+} = {}) {
+  let timerId = null
+  let lastExemptKey = null
+
+  function cancel() {
+    if (timerId !== null) {
+      clearTimer(timerId)
+      timerId = null
+    }
+    lastExemptKey = null
+  }
+
+  function notifyOnceEnded({ companionId = 'cat', animName = 'idle', isExempt = false } = {}) {
+    if (timerId !== null) {
+      clearTimer(timerId)
+      timerId = null
+    }
+
+    if (isExempt || exemptAnims.has(animName)) {
+      const key = `${companionId}:${animName}`
+      if (lastExemptKey !== key) {
+        lastExemptKey = key
+        logger?.log?.(`[sprite-hold] companion=${companionId} anim=${animName} exempt`)
+        onExempt?.({ companionId, animName })
+      }
+      return 'exempt'
+    }
+
+    lastExemptKey = null
+    timerId = setTimer(() => {
+      timerId = null
+      logger?.log?.(`[sprite-hold] companion=${companionId} anim=${animName} held_ms=${holdMs} -> idle`)
+      onFire?.({ companionId, animName, heldMs: holdMs })
+    }, holdMs)
+    return 'scheduled'
+  }
+
+  return {
+    notifyOnceEnded,
+    cancel,
+    isScheduled: () => timerId !== null,
+  }
 }
 
 /**
@@ -766,6 +959,8 @@ export default function SpriteAnimator({
   cursorOffset = null,
   fpsCap = 60,
   idlePaused = false,
+  holdExempt = false,
+  onHoldTimeout = null,
   ...rest
 }) {
   const companion = getCompanion(companionId)
@@ -775,6 +970,39 @@ export default function SpriteAnimator({
   const onShownRef = useRef(onShown)
   onShownRef.current = onShown
   const lastShownAssetKeyRef = useRef(null)
+
+  const [holdFallbackIdle, setHoldFallbackIdle] = useState(false)
+  const holdExemptRef = useRef(holdExempt)
+  holdExemptRef.current = holdExempt
+  const onHoldTimeoutRef = useRef(onHoldTimeout)
+  onHoldTimeoutRef.current = onHoldTimeout
+  const companionIdRef = useRef(companion.id)
+  companionIdRef.current = companion.id
+  const loopRef = useRef(loop)
+  const activeAnimNameRef = useRef(animation)
+
+  const holdWatchdogRef = useRef(null)
+  if (!holdWatchdogRef.current) {
+    holdWatchdogRef.current = createHoldWatchdog({
+      onFire: (info) => {
+        setHoldFallbackIdle(true)
+        onHoldTimeoutRef.current?.(info)
+      },
+    })
+  }
+
+  useEffect(() => {
+    setHoldFallbackIdle(false)
+    holdWatchdogRef.current.cancel()
+  }, [animation, companion.id])
+
+  useEffect(() => {
+    return () => holdWatchdogRef.current?.cancel()
+  }, [])
+
+  const effectiveAnim = holdFallbackIdle ? 'idle' : animation
+  const effectiveLoop = holdFallbackIdle ? true : loop
+  loopRef.current = effectiveLoop
 
   const desiredHeadphones = Boolean(useHeadphones)
   const desiredHeadphonesRef = useRef(desiredHeadphones)
@@ -808,16 +1036,23 @@ export default function SpriteAnimator({
       activeHeadphonesRef.current = desiredHeadphonesRef.current
       setActiveHeadphones(desiredHeadphonesRef.current)
     }
+    if (!loopRef.current && effectiveAnim !== 'idle' && effectiveAnim !== 'idle-old') {
+      holdWatchdogRef.current.notifyOnceEnded({
+        companionId: companionIdRef.current,
+        animName: anim || activeAnimNameRef.current || effectiveAnim,
+        isExempt: Boolean(holdExemptRef.current),
+      })
+    }
     onAnimationEnd?.(anim)
-  }, [onAnimationEnd])
+  }, [onAnimationEnd, effectiveAnim])
 
-  const targetResolved = resolveAnimation(animation, effectiveHeadphones, companion.id)
+  const targetResolved = resolveAnimation(effectiveAnim, effectiveHeadphones, companion.id)
   const targetAssetKey = getAssetKey(targetResolved, spritesheet)
 
   // Image references for seamless switching (no blank flash)
   const currentImgRef = useRef(null)
   const [activeAsset, setActiveAsset] = useState(() => {
-    const initialResolved = resolveAnimation(animation, effectiveHeadphones, companion.id)
+    const initialResolved = resolveAnimation(effectiveAnim, effectiveHeadphones, companion.id)
     const initialIsStrip = initialResolved.type === 'strip'
     const initialKey = getAssetKey(initialResolved, spritesheet)
     return {
@@ -841,7 +1076,7 @@ export default function SpriteAnimator({
   // Load strip or old sheet
   useEffect(() => {
     let cancelled = false
-    const targetResolvedAnim = resolveAnimation(animation, effectiveHeadphones, companion.id)
+    const targetResolvedAnim = resolveAnimation(effectiveAnim, effectiveHeadphones, companion.id)
     const targetIsStrip = targetResolvedAnim.type === 'strip'
     const targetName = targetResolvedAnim.name
     const targetConfig = targetIsStrip ? targetResolvedAnim.config : null
@@ -850,33 +1085,51 @@ export default function SpriteAnimator({
     const targetKey = getAssetKey(targetResolvedAnim, spritesheet)
     let registeredUrl = null
 
+    let unsubSheet = null
+
     if (targetIsStrip) {
       if (targetIsHp) {
         preloadHeadphoneAnimations(companion.id)
       }
-      loadStripUrl(targetName, targetIsHp, companion.id).then((url) => {
-        if (cancelled || !url) return
-        registeredUrl = url
-        activeUrls.add(url)
-        loadStripImage(url).then((img) => {
-          if (cancelled || !img) return
-          currentImgRef.current = img
-          setActiveAsset({
-            animName: targetName,
-            companionId: companion.id,
-            isStrip: true,
-            stripConfig: targetConfig,
-            fpsMultiplier: targetFpsMult,
-            isHeadphones: targetIsHp,
-            image: img,
-            imageKey: targetKey,
-            assetKey: targetKey,
+      loadStripWithFallback(targetName, targetIsHp, companion.id).then((res) => {
+        if (cancelled || !res) return
+        if (res.type === 'sheet') {
+          const sheetSrc = spritesheet || res.sheetSrc || defaultCat.defaultSheetSrc
+          unsubSheet = getOldSheetImage(sheetSrc, (img) => {
+            if (cancelled || !img) return
+            currentImgRef.current = img
+            setActiveAsset({
+              animName: res.animName,
+              companionId: companion.id,
+              isStrip: false,
+              stripConfig: null,
+              fpsMultiplier: 1,
+              isHeadphones: false,
+              image: img,
+              imageKey: sheetSrc,
+              assetKey: `${companion.id}:sheet:${sheetSrc}`,
+            })
           })
+          return
+        }
+        registeredUrl = res.url
+        activeUrls.add(res.url)
+        currentImgRef.current = res.img
+        setActiveAsset({
+          animName: res.animName,
+          companionId: companion.id,
+          isStrip: true,
+          stripConfig: res.config || targetConfig,
+          fpsMultiplier: res.isFallback ? 1 : targetFpsMult,
+          isHeadphones: res.isHeadphones,
+          image: res.img,
+          imageKey: `${companion.id}:${res.animName}${res.isHeadphones ? ':hp' : ''}`,
+          assetKey: res.isFallback ? `${companion.id}:fallback:${res.animName}` : targetKey,
         })
       })
     } else {
       const sheetSrc = spritesheet || companion.defaultSheetSrc || defaultCat.defaultSheetSrc
-      const unsub = getOldSheetImage(sheetSrc, (img) => {
+      unsubSheet = getOldSheetImage(sheetSrc, (img) => {
         if (cancelled || !img) return
         currentImgRef.current = img
         setActiveAsset({
@@ -891,18 +1144,14 @@ export default function SpriteAnimator({
           assetKey: targetKey,
         })
       })
-      return () => {
-        cancelled = true
-        unsub()
-        if (registeredUrl) activeUrls.delete(registeredUrl)
-      }
     }
 
     return () => {
       cancelled = true
+      if (unsubSheet) unsubSheet()
       if (registeredUrl) activeUrls.delete(registeredUrl)
     }
-  }, [animation, spritesheet, effectiveHeadphones, companion.id, companion.defaultSheetSrc])
+  }, [effectiveAnim, spritesheet, effectiveHeadphones, companion.id, companion.defaultSheetSrc])
 
   const lastSpriteLogKeyRef = useRef(null)
   const targetCfg = targetResolved.type === 'strip'
@@ -914,13 +1163,13 @@ export default function SpriteAnimator({
   const targetResolvedName = targetResolved.name
 
   useEffect(() => {
-    const logKey = `${companion.id}:${animation}:${targetAssetKey}`
+    const logKey = `${companion.id}:${effectiveAnim}:${targetAssetKey}`
     if (lastSpriteLogKeyRef.current === logKey) return
     lastSpriteLogKeyRef.current = logKey
     console.log(
-      `[sprite] companion=${companion.id} requested=${animation} resolved=${targetResolvedName} frames=${targetFramesCount} fps=${targetFpsVal} mode=${targetModeVal} url=${targetAssetKey}`
+      `[sprite] companion=${companion.id} requested=${effectiveAnim} resolved=${targetResolvedName} frames=${targetFramesCount} fps=${targetFpsVal} mode=${targetModeVal} url=${targetAssetKey}`
     )
-  }, [companion.id, animation, targetAssetKey, targetResolvedName, targetFramesCount, targetFpsVal, targetModeVal])
+  }, [companion.id, effectiveAnim, targetAssetKey, targetResolvedName, targetFramesCount, targetFpsVal, targetModeVal])
 
   const lastLoggedRef = useRef({ anim: null, variant: null })
   useEffect(() => {
@@ -962,6 +1211,7 @@ export default function SpriteAnimator({
   }
 
   const effectiveSpeed = catAnimationSpeed ?? animationSpeed ?? speed ?? 'normal'
+  activeAnimNameRef.current = activeAsset.animName
 
   const { currentFrame, cellWidth, cellHeight, columns } = useSpriteAnimation({
     animation: activeAsset.animName,
@@ -969,7 +1219,7 @@ export default function SpriteAnimator({
     manifest,
     stripConfig: activeAsset.isStrip ? activeAsset.stripConfig : null,
     fpsMultiplier: activeAsset.fpsMultiplier || 1,
-    loop,
+    loop: effectiveLoop,
     onAnimationEnd: handleAnimationEnd,
     onBoundary: handleBoundary,
     speed: effectiveSpeed,

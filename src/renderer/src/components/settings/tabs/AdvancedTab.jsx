@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { Card, MasonryGrid, Row, Toggle, Button } from '../ui'
+import { Card, MasonryGrid, Row, Toggle, Button, Select } from '../ui'
 import { useCompanion } from '../../../companions/index.js'
 import UpdatePanel, { formatLastChecked } from '../UpdatePanel'
 import {
@@ -15,6 +15,7 @@ import {
   Check,
   Clock,
   Loader2,
+  Play,
 } from 'lucide-react'
 
 export default function AdvancedTab({
@@ -29,6 +30,8 @@ export default function AdvancedTab({
   initialSettingsPath = '',
 }) {
   const companion = useCompanion(settings.companion)
+  const animNames = Object.keys(companion.animsManifest?.animations || {})
+  const [selectedTestAnim, setSelectedTestAnim] = useState(animNames[0] || 'idle')
   const [settingsPath, setSettingsPath] = useState(initialSettingsPath)
   const [copied, setCopied] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
@@ -40,6 +43,12 @@ export default function AdvancedTab({
   const delayStartupHint = autostartDisabled
     ? (capabilities?.autostart?.reason || 'Available in the installed app')
     : companion.sp('Wait 10 seconds after login before showing the cat (applies to autostart only)')
+
+  useEffect(() => {
+    if (animNames.length > 0 && !animNames.includes(selectedTestAnim)) {
+      setSelectedTestAnim(animNames[0])
+    }
+  }, [companion.id, animNames, selectedTestAnim])
 
   useEffect(() => {
     if (initialSettingsPath) {
@@ -272,6 +281,43 @@ export default function AdvancedTab({
           />
         </Row>
       </Card>
+
+      {settings.developerMode && (
+        <Card
+          title="Animation tester"
+          subtitle={`Preview every ${companion.species} animation in place`}
+          icon={Play}
+        >
+          <Row
+            icon={Play}
+            label="Animation"
+            hint="Play runs 3 loops (or once for one-shot animations). Play all cycles ~3s each."
+          >
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <Select
+                value={animNames.includes(selectedTestAnim) ? selectedTestAnim : (animNames[0] || 'idle')}
+                onChange={(e) => setSelectedTestAnim(e.target.value)}
+                options={animNames.map((name) => ({ value: name, label: name }))}
+                ariaLabel="Test animation"
+              />
+              <Button
+                variant="secondary"
+                size="small"
+                onClick={() => window.api?.sendAnimTest?.({ mode: 'single', anim: animNames.includes(selectedTestAnim) ? selectedTestAnim : (animNames[0] || 'idle') })}
+              >
+                Play
+              </Button>
+              <Button
+                variant="secondary"
+                size="small"
+                onClick={() => window.api?.sendAnimTest?.({ mode: 'all' })}
+              >
+                Play all
+              </Button>
+            </div>
+          </Row>
+        </Card>
+      )}
 
       <Card title="Settings file" icon={FileCode}>
         <p className="sb-card-desc">

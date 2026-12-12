@@ -125,6 +125,7 @@ const {
   computeBubblePosition,
 } = require('./displayGeometry')
 const { getCompanionMeta } = require('./companionsMeta')
+const { createPositionOwner } = require('./positionOwner')
 
 // Electron single-instance guard — prevent duplicate processes.
 const gotLock = app.requestSingleInstanceLock()
@@ -365,17 +366,25 @@ let lastKnownCursorX = null
 let lastKnownCursorY = null
 let lastEyeCursorSampleTime = 0
 let lastActivityReason = 'init'
+let lastActivityPingSentAt = 0
 let lastCursorMovedTime = Date.now()
 let hyprctlSpawnCount = 0
 
 function noteUserActivity(reason) {
-  lastUserActivityTime = Date.now()
+  const now = Date.now()
+  lastUserActivityTime = now
   lastActivityReason = reason
   if (isSystemIdleState) {
     isSystemIdleState = false
     console.log(`[power] System active (resumed via ${reason})`)
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
       mainWindow.webContents.send('power:idle', false, reason)
+    }
+  }
+  if (now - lastActivityPingSentAt >= 1000) {
+    lastActivityPingSentAt = now
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('power:activity', { reason, timestamp: now })
     }
   }
 }
@@ -1107,8 +1116,9 @@ async function park(reason) {
     currentWinH = NORMAL_WIN_H
   }
 
+  const anchor = overlayPositionOwner.beginPark(reason)
   if (!preParkSavedPos) {
-    preParkSavedPos = resolveSafeFallbackWindowPosition('park-fallback')
+    preParkSavedPos = anchor || resolveSafeFallbackWindowPosition('park-fallback')
   }
 
   const isHyprland = Boolean(process.env.HYPRLAND_INSTANCE_SIGNATURE)
@@ -1220,8 +1230,9 @@ async function unpark(reason) {
   isParked = false
 
   const isHyprland = Boolean(process.env.HYPRLAND_INSTANCE_SIGNATURE)
-  const restoreX = preParkSavedPos?.x ?? lastKnownCatWinX
-  const restoreY = preParkSavedPos?.y ?? lastKnownCatWinY
+  const ownerRestored = overlayPositionOwner.endPark(reason, { skipApply: true })
+  const restoreX = ownerRestored?.x ?? preParkSavedPos?.x ?? lastKnownCatWinX
+  const restoreY = ownerRestored?.y ?? preParkSavedPos?.y ?? lastKnownCatWinY
   preParkSavedPos = null
 
   if (!isHyprland) {
@@ -2465,10 +2476,29 @@ let bubblePositionPending = false;
 let bubblePositionGeneration = 0;
 
 // Tracks the cat overlay window top-left as known from Electron/hyprctl move commands.
-// Updated whenever we successfully dispatch a window move, so positionBubbleWindow()
-// never needs to query Hyprland for the cat position and cannot read stale/intermediate coords.
+// Updated via overlayPositionOwner so positionBubbleWindow() and park/unpark
+// never read stale/intermediate coords.
 let lastKnownCatWinX = null;
 let lastKnownCatWinY = null;
+
+const overlayPositionOwner = createPositionOwner({
+  persistPosition: (px, py) => persistMascotPosition(px, py),
+  onTeleportLog: ({ src, fromX, fromY, toX, toY, dt, reason }) => {
+    console.warn(`[teleport] src=${src} from=(${fromX},${fromY}) to=(${toX},${toY}) dt=${dt} reason=${reason}`)
+  },
+  onParkLog: ({ action, reason, x, y }) => {
+    console.log(`[park] ${action} reason=${reason} pos=(${x},${y})`)
+  },
+});
+
+function syncTrackedPosition(x, y, source = 'unknown', opts = {}) {
+  const res = overlayPositionOwner.setPosition(x, y, source, { skipApply: true, ...opts });
+  if (res.ok) {
+    lastKnownCatWinX = res.x;
+    lastKnownCatWinY = res.y;
+  }
+  return res;
+}
 
 let currentWinW = NORMAL_WIN_W;
 let currentWinH = NORMAL_WIN_H;
@@ -3127,7 +3157,16 @@ function createOverlayWindow() {
   });
 
   mainWindow.webContents.on('console-message', (_event, _level, message) => {
-    if (typeof message === 'string' && message.startsWith('[walk]')) {
+    if (
+      typeof message === 'string' &&
+      (message.startsWith('[walk]') ||
+        message.startsWith('[walk-end]') ||
+        message.startsWith('[sprite]') ||
+        message.startsWith('[sprite-check]') ||
+        message.startsWith('[sprite-test]') ||
+        message.startsWith('[sprite-hold]') ||
+        message.startsWith('[idle]'))
+    ) {
       console.log(message)
     }
   })
@@ -3206,6 +3245,7 @@ function createOverlayWindow() {
 
   // Seed the cat window position tracker from the saved position so that
   // positionBubbleWindow() has a valid anchor before the first cat move.
+  overlayPositionOwner.seed(savedPosition.x, savedPosition.y, 'startup')
   lastKnownCatWinX = savedPosition.x
   lastKnownCatWinY = savedPosition.y
   moveWatchdog.recordNativePosition(savedPosition.x, savedPosition.y, Date.now())
@@ -3350,6 +3390,7 @@ function completeDelayedStartupShow(delayMs) {
   if (action.reason === 'unavailable') return
 
   const freshPosition = getSavedMascotPosition('delay-show')
+  overlayPositionOwner.seed(freshPosition.x, freshPosition.y, 'delay-show')
   lastKnownCatWinX = freshPosition.x
   lastKnownCatWinY = freshPosition.y
 
@@ -3435,19 +3476,19 @@ async function restoreMascotPositionOnResume(reason = 'resume') {
   try {
     const displays = electronScreen.getAllDisplays()
     const primary = electronScreen.getPrimaryDisplay()
-    const hasLastKnown = lastKnownCatWinX !== null && Number.isFinite(lastKnownCatWinX) && lastKnownCatWinY !== null && Number.isFinite(lastKnownCatWinY)
+    const ownerPos = overlayPositionOwner.getCurrent()
+    const hasLastKnown = ownerPos !== null || (lastKnownCatWinX !== null && Number.isFinite(lastKnownCatWinX) && lastKnownCatWinY !== null && Number.isFinite(lastKnownCatWinY))
     const resolved = resolveOverlayWindowPosition({
       displays,
       primaryDisplay: primary,
-      savedPosition: hasLastKnown ? { x: lastKnownCatWinX, y: lastKnownCatWinY } : settings?.mascotPosition,
+      savedPosition: ownerPos ? { x: ownerPos.x, y: ownerPos.y } : (hasLastKnown ? { x: lastKnownCatWinX, y: lastKnownCatWinY } : settings?.mascotPosition),
       winWidth: currentWinW,
       winHeight: currentWinH,
     })
     const clampedX = resolved.x
     const clampedY = resolved.y
 
-    lastKnownCatWinX = clampedX
-    lastKnownCatWinY = clampedY
+    syncTrackedPosition(clampedX, clampedY, `restore:${reason}`, { reason })
 
     applyOverlayWindowPosition(clampedX, clampedY, 'mainWindow')
 
@@ -4066,14 +4107,13 @@ function registerIpcHandlers() {
     }
 
     try {
+      const flushSeq = moveQueue.getInFlightSeq()
       const { stdout } = await execFile('hyprctl', cmdArgs, { timeout: 2000 })
       if (stdout && /window not found|invalid|err/i.test(String(stdout))) {
         logDroppedWindowMove('hyprctl_window_not_found', roundX + NORMAL_CAT_CX, roundY + NORMAL_CAT_CY, `stdout=${JSON.stringify(String(stdout).trim())}`)
-      } else {
-        // Update the tracked cat window position so positionBubbleWindow() uses
-        // the coordinates we just confirmed to Hyprland, not a stale hyprctl query.
-        lastKnownCatWinX = roundX
-        lastKnownCatWinY = roundY
+      } else if (!moveQueue.isSeqStale(flushSeq)) {
+        // Update the tracked cat window position only if no newer move arrived while hyprctl was in-flight.
+        syncTrackedPosition(roundX, roundY, 'flushMove', { isFalling: Boolean(step.dropFallApproved), reason: 'flush' })
         moveWatchdog.recordNativePosition(roundX, roundY, Date.now())
         if (process.env.SCREEN_BUDDY_DEBUG === '1') {
           console.log(`[catwin] flushMove updated lastKnownCatWin=(${lastKnownCatWinX},${lastKnownCatWinY})`)
@@ -4387,12 +4427,14 @@ function registerIpcHandlers() {
         }
         const finalWx = Math.round(wx)
         const finalWy = Math.round(wy)
+        const moveSeq = moveQueue.getLatestSeq() + 1
+        syncTrackedPosition(finalWx, finalWy, 'window:move', { isFalling: moveGate.dropFallApproved, throttledPersist: true, reason: 'move' })
         try {
           mainWindow?.setPosition(finalWx, finalWy)
         } catch (posErr) {
           console.warn('[display] mainWindow.setPosition error on Hyprland:', posErr.message)
         }
-        moveQueue.enqueueMove(finalWx, finalWy, moveGate.dropFallApproved)
+        moveQueue.enqueueMove(finalWx, finalWy, moveGate.dropFallApproved, moveSeq)
         if (!_moveTimer) {
           _moveTimer = setInterval(flushMove, 33) // ~30 fps
           flushMove() // fire immediately for the first move
@@ -4409,9 +4451,8 @@ function registerIpcHandlers() {
         if (process.env.SCREEN_BUDDY_DEBUG === '1' && process.env.SCREEN_BUDDY_DEBUG_MOVE === '1') {
           console.log(`[debug:move] t=${Date.now()} cat=(${Math.round(x)},${Math.round(y)}) win=(${wx},${wy})`)
         }
+        syncTrackedPosition(wx, wy, 'window:move', { isFalling: moveGate.dropFallApproved, throttledPersist: true, reason: 'move' })
         setWindowBoundsSafely(mainWindow, { x: wx, y: wy, width: currentWinW, height: currentWinH }, 'mainWindow-move')
-        lastKnownCatWinX = wx
-        lastKnownCatWinY = wy
         moveWatchdog.recordNativePosition(wx, wy, Date.now())
         onCatWindowMoved()
       }
@@ -4562,8 +4603,7 @@ function registerIpcHandlers() {
                 moveQueue.clearPendingOnly()
                 try {
                   await execFileAsync('hyprctl', ['dispatch', 'movewindowpixel', `exact ${finalWx} ${finalWy},${HYPR_TITLE_MATCH}`])
-                  lastKnownCatWinX = finalWx
-                  lastKnownCatWinY = finalWy
+                  syncTrackedPosition(finalWx, finalWy, `window:mode:${mode}`, { isDragging: true, reason: 'mode-mascot' })
                   moveWatchdog.recordNativePosition(finalWx, finalWy, Date.now())
                 } catch (err) {
                   console.error('[main] hyprctl mascot move error:', err)
@@ -4582,8 +4622,7 @@ function registerIpcHandlers() {
                   moveQueue.recordUserDrop(wx + cx, wy + cy)
                 }
                 setWindowBoundsSafely(mainWindow, { x: wx, y: wy, width: currentWinW, height: currentWinH }, 'mainWindow-mode-mascot')
-                lastKnownCatWinX = wx
-                lastKnownCatWinY = wy
+                syncTrackedPosition(wx, wy, `window:mode:${mode}`, { isDragging: true, reason: 'mode-mascot' })
                 moveWatchdog.recordNativePosition(wx, wy, Date.now())
               } else {
                 wx = undefined
@@ -4662,9 +4701,7 @@ function registerIpcHandlers() {
     const persistGuard = isSentinelOrInvalidPosition(wx, wy)
     if (!persistGuard.invalid) {
       console.log(`[catwin] persist-position raw=(${x},${y}) win=(${wx},${wy}) mode=${currentWindowMode}`)
-      lastKnownCatWinX = wx
-      lastKnownCatWinY = wy
-      persistMascotPosition(wx, wy)
+      syncTrackedPosition(wx, wy, 'window:persist-position', { persist: true, reason: 'persist' })
       positionBubbleWindow()
     } else {
       console.warn(`[display] invalid coordinates in window:persist-position: reason=${persistGuard.reason} wx=${wx} wy=${wy}`)
@@ -4716,8 +4753,7 @@ function registerIpcHandlers() {
     }
 
     if (!resyncGuard.invalid) {
-      lastKnownCatWinX = targetWx
-      lastKnownCatWinY = targetWy
+      syncTrackedPosition(targetWx, targetWy, 'watchdog-resync', { reason: 'watchdog-resync' })
       applyOverlayWindowPosition(targetWx, targetWy, 'watchdog-resync')
       if (process.env.HYPRLAND_INSTANCE_SIGNATURE) {
         execFileAsync('hyprctl', ['dispatch', 'movewindowpixel', `exact ${targetWx} ${targetWy},${HYPR_TITLE_MATCH}`]).catch(() => {})
@@ -4918,9 +4954,10 @@ function registerIpcHandlers() {
 
         // Check idle timeout if pauseAnimationIdle is enabled
         if (settings?.pauseAnimationIdle) {
-          if (!isSystemIdleState && now - lastUserActivityTime >= 120000) {
+          const idleTimeoutMs = (settings?.developerMode && settings?.companion === 'dog') ? 12000 : 120000
+          if (!isSystemIdleState && now - lastUserActivityTime >= idleTimeoutMs) {
             isSystemIdleState = true
-            console.log(`[power] System idle (no activity for 120s; last activity was ${lastActivityReason}) - pausing animation`)
+            console.log(`[power] System idle (no activity for ${Math.round(idleTimeoutMs / 1000)}s; last activity was ${lastActivityReason}) - pausing animation`)
             if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
               mainWindow.webContents.send('power:idle', true, lastActivityReason)
             }
@@ -5501,6 +5538,12 @@ function registerIpcHandlers() {
     openSettingsWindow(initialTab || null)
   })
 
+  ipcMain.on('debug:anim-test', (_event, payload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('debug:anim-test', payload)
+    }
+  })
+
   // ── Mood state persistence ────────────────────────────────────────────────
   ipcMain.handle('get-mood-state', () => {
     if (!latestMoodState) {
@@ -5550,15 +5593,15 @@ function registerPowerMonitor() {
   updateIdlePollTimer = function () {
     stopIdlePollTimer()
 
-    // Poll cursor only when pauseAnimationIdle is ON and eyeTracking is OFF.
+    // Poll cursor when (pauseAnimationIdle is ON or companion is dog) and eyeTracking is OFF.
     // When eyeTracking is ON, startEyeTrackingPolling already tracks cursor movement & idle state.
-    // When both are OFF, zero cursor polling runs.
-    if (settings?.pauseAnimationIdle && !settings?.eyeTracking) {
+    if ((settings?.pauseAnimationIdle || settings?.companion === 'dog') && !settings?.eyeTracking) {
       idlePollTimer = setInterval(async () => {
         const now = Date.now()
-        if (!isSystemIdleState && now - lastUserActivityTime >= 120000) {
+        const idleTimeoutMs = (settings?.developerMode && settings?.companion === 'dog') ? 12000 : 120000
+        if (!isSystemIdleState && now - lastUserActivityTime >= idleTimeoutMs) {
           isSystemIdleState = true
-          console.log(`[power] System idle (no activity for 120s; last activity was ${lastActivityReason}) - pausing animation`)
+          console.log(`[power] System idle (no activity for ${Math.round(idleTimeoutMs / 1000)}s; last activity was ${lastActivityReason}) - pausing animation`)
           if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
             mainWindow.webContents.send('power:idle', true, lastActivityReason)
           }

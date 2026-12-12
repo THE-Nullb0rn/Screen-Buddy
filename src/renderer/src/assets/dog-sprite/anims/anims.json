@@ -4,8 +4,8 @@
   "animations": {
     "idle": {
       "name": "idle",
-      "frames": 6,
-      "fps": 2.5,
+      "frames": 16,
+      "fps": 4,
       "mode": "loop",
       "anchor": "ground",
       "cellWidth": 210,

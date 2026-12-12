@@ -171,17 +171,36 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
         )}
 
         {companion.capabilities?.heelFollow && (
-          <Row
-            icon={MousePointer}
-            label="Follow my cursor"
-            hint="Walks toward your cursor along the floor when you move it"
-          >
-            <Toggle
-              checked={settings.dogFollowCursor !== false}
-              onChange={(e) => saveSettingsPatch({ dogFollowCursor: e.target.checked })}
-              ariaLabel="Follow my cursor"
-            />
-          </Row>
+          <>
+            <Row
+              icon={MousePointer}
+              label="Follow my cursor"
+              hint="Occasionally walks over to visit your cursor along the floor"
+            >
+              <Toggle
+                checked={settings.dogFollowCursor !== false}
+                onChange={(e) => saveSettingsPatch({ dogFollowCursor: e.target.checked })}
+                ariaLabel="Follow my cursor"
+              />
+            </Row>
+
+            <Row
+              icon={RefreshCw}
+              label="Follow frequency"
+              hint="How often she comes to visit your cursor"
+            >
+              <Select
+                value={settings.dogFollowFrequency || 'sometimes'}
+                onChange={(e) => saveSettingsPatch({ dogFollowFrequency: e.target.value })}
+                options={[
+                  { value: 'often', label: 'Often (45-90s)' },
+                  { value: 'sometimes', label: 'Sometimes (3-6m)' },
+                  { value: 'rarely', label: 'Rarely (10-15m)' },
+                ]}
+                ariaLabel="Follow frequency"
+              />
+            </Row>
+          </>
         )}
 
         {companion.capabilities?.zoomies && (

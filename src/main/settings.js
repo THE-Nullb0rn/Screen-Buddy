@@ -299,6 +299,7 @@ const DEFAULT_SETTINGS = {
   rightDoubleClickAction: 'settings',
   catRemarks: true,
   dogFollowCursor: true,
+  dogFollowFrequency: 'sometimes',
   dogZoomies: true,
   shortcutCallCat: process.platform === 'win32' ? 'Ctrl+Alt+Shift+C' : 'Ctrl+Alt+C',
   shortcutTogglePause: 'Ctrl+Alt+P',
@@ -531,6 +532,10 @@ function loadSettings() {
       }
       if (saved.companion === undefined || !['cat', 'dog'].includes(saved.companion)) {
         saved.companion = 'cat'
+        needsSave = true
+      }
+      if (saved.dogFollowFrequency === undefined || !['often', 'sometimes', 'rarely'].includes(saved.dogFollowFrequency)) {
+        saved.dogFollowFrequency = 'sometimes'
         needsSave = true
       }
       if (saved.developerMode) {
@@ -852,6 +857,15 @@ function validateSettingsUpdate(patch) {
           sanitized.companion = value
         } else {
           debugLog('companion', 'must be cat or dog')
+        }
+        break
+      }
+
+      case 'dogFollowFrequency': {
+        if (typeof value === 'string' && ['often', 'sometimes', 'rarely'].includes(value)) {
+          sanitized.dogFollowFrequency = value
+        } else {
+          debugLog('dogFollowFrequency', 'must be often, sometimes, or rarely')
         }
         break
       }

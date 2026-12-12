@@ -83,7 +83,7 @@ export function resolveSettingsImages(id) {
 export function resolveCompanionAnim(companionId, requestedName) {
   const c = getCompanion(companionId)
   if (!requestedName) {
-    return { anim: 'idle', fpsMultiplier: 1, mapped: true }
+    return { anim: 'idle', fpsMultiplier: 1, mode: null, mapped: true }
   }
 
   const alias = c.animAliases?.[requestedName]
@@ -91,12 +91,13 @@ export function resolveCompanionAnim(companionId, requestedName) {
     return {
       anim: alias.anim,
       fpsMultiplier: alias.fpsMultiplier || 1,
+      mode: alias.mode || null,
       mapped: true,
     }
   }
 
   if (c.animsManifest?.animations?.[requestedName] || c.defaultManifest?.animations?.[requestedName]) {
-    return { anim: requestedName, fpsMultiplier: 1, mapped: true }
+    return { anim: requestedName, fpsMultiplier: 1, mode: null, mapped: true }
   }
 
   if (
@@ -105,7 +106,7 @@ export function resolveCompanionAnim(companionId, requestedName) {
   ) {
     console.warn(`[companion:${c.id}] Unmapped animation "${requestedName}", falling back to idle`)
   }
-  return { anim: 'idle', fpsMultiplier: 1, mapped: false }
+  return { anim: 'idle', fpsMultiplier: 1, mode: null, mapped: false }
 }
 
 export function useCompanion(companionId) {

@@ -224,7 +224,7 @@ test('dogBehavior: evaluateHeelFollow and shouldTriggerHeelHeadTilt', async () =
       isSeatedAfterHeel: true,
       cursorMoved: true,
       lastHeadTiltAt: 10000,
-      nowMs: 20000,
+      nowMs: 15000,
     }),
     false
   )
@@ -330,5 +330,225 @@ test('regression: stripLoaders are populated, resolveAnimation is stable, and fr
 
     const cat = getCompanion('cat')
     assert.ok(Object.keys(cat.hpStripLoaders || {}).length > 0, 'Expected cat hpStripLoaders to be non-empty')
+  })
+})
+
+test('missing or broken strip falls back to an available animation instead of returning null', async () => {
+  await withViteSsr(async (server) => {
+    const { loadStripWithFallback, getFallbackStripCandidates } = await server.ssrLoadModule('/src/components/SpriteAnimator.jsx')
+
+    const candidates = getFallbackStripCandidates('dog', 'idle')
+    assert.ok(candidates.includes('sitwag'), 'Expected sitwag in dog fallback candidates when idle is missing')
+
+    const res = await loadStripWithFallback('idle', false, 'dog', {
+      urlLoader: async (name) => (name === 'idle' ? null : `/mock/${name}.png`),
+      imageLoader: async (url) => ({ naturalWidth: 840, url }),
+      logOnce: false,
+    })
+
+    assert.ok(res !== null, 'Expected loadStripWithFallback to return a fallback instead of null')
+    assert.equal(res.isFallback, true)
+    assert.equal(res.animName, 'sitwag')
+    assert.equal(res.url, '/mock/sitwag.png')
+  })
+})
+
+test('drink alias loops on eat strip for dog without changing cat drink', async () => {
+  await withViteSsr(async (server) => {
+    const { resolveCompanionAnim } = await server.ssrLoadModule('/src/companions/index.js')
+    const { resolveAnimation } = await server.ssrLoadModule('/src/components/SpriteAnimator.jsx')
+
+    const dogAlias = resolveCompanionAnim('dog', 'drink')
+    assert.equal(dogAlias.anim, 'eat')
+    assert.equal(dogAlias.mode, 'loop')
+
+    const dogResolved = resolveAnimation('drink', false, 'dog')
+    assert.equal(dogResolved.type, 'strip')
+    assert.equal(dogResolved.name, 'eat')
+    assert.equal(dogResolved.config?.mode, 'loop')
+
+    // Dog's eat strip itself remains mode=once
+    const dogEat = resolveAnimation('eat', false, 'dog')
+    assert.equal(dogEat.config?.mode, 'once')
+
+    // Cat's drink mapping stays unchanged
+    const catAlias = resolveCompanionAnim('cat', 'drink')
+    assert.equal(catAlias.anim, 'drink')
+    assert.equal(catAlias.mode, null)
+  })
+})
+
+test('hold watchdog fires after 2500ms, cancels on new request, and skips exempt poses', async () => {
+  await withViteSsr(async (server) => {
+    const {
+      HOLD_MS,
+      HOLD_EXEMPT_ANIMS,
+      createHoldWatchdog,
+    } = await server.ssrLoadModule('/src/components/SpriteAnimator.jsx')
+
+    assert.equal(HOLD_MS, 2500)
+    for (const anim of ['sleep', 'drag', 'fall', 'carry']) {
+      assert.equal(HOLD_EXEMPT_ANIMS.has(anim), true, `Expected ${anim} in HOLD_EXEMPT_ANIMS`)
+    }
+
+    let nextId = 1
+    const timers = new Map()
+    const fakeSetTimer = (fn, ms) => {
+      const id = nextId++
+      timers.set(id, { fn, ms })
+      return id
+    }
+    const fakeClearTimer = (id) => {
+      timers.delete(id)
+    }
+
+    const fired = []
+    const logs = []
+    const wd = createHoldWatchdog({
+      setTimer: fakeSetTimer,
+      clearTimer: fakeClearTimer,
+      onFire: (info) => fired.push(info),
+      logger: { log: (msg) => logs.push(msg) },
+    })
+
+    // (b) Fires after 2500ms and requests idle
+    const s1 = wd.notifyOnceEnded({ companionId: 'dog', animName: 'playbow', isExempt: false })
+    assert.equal(s1, 'scheduled')
+    assert.equal(timers.size, 1)
+    const [[id1, t1]] = [...timers.entries()]
+    assert.equal(t1.ms, 2500)
+    timers.delete(id1)
+    t1.fn()
+    assert.equal(fired.length, 1)
+    assert.deepEqual(fired[0], { companionId: 'dog', animName: 'playbow', heldMs: 2500 })
+    assert.equal(logs.at(-1), '[sprite-hold] companion=dog anim=playbow held_ms=2500 -> idle')
+
+    // (c) Cancelled by a new request
+    wd.notifyOnceEnded({ companionId: 'dog', animName: 'headtilt', isExempt: false })
+    assert.equal(timers.size, 1)
+    wd.cancel()
+    assert.equal(timers.size, 0)
+    assert.equal(fired.length, 1)
+
+    // (d) Exempt animations (by name and by isExempt flag) are not interrupted and log once per hold
+    for (const exemptAnim of ['sleep', 'drag', 'fall', 'carry']) {
+      const r = wd.notifyOnceEnded({ companionId: 'dog', animName: exemptAnim, isExempt: false })
+      assert.equal(r, 'exempt')
+      assert.equal(timers.size, 0)
+    }
+    const rFlag = wd.notifyOnceEnded({ companionId: 'dog', animName: 'eat', isExempt: true })
+    assert.equal(rFlag, 'exempt')
+    assert.equal(timers.size, 0)
+    assert.equal(logs.at(-1), '[sprite-hold] companion=dog anim=eat exempt')
+  })
+})
+
+test('dog inactivity: sleep precedes idle pause, developer mode divides sleep threshold by 10, cat flow unchanged', async () => {
+  await withViteSsr(async (server) => {
+    const {
+      DOG_SLEEP_AFTER_MS,
+      getDogSleepAfterMs,
+      computeEffectiveIdlePaused,
+      evaluateDogInactivitySleep,
+    } = await server.ssrLoadModule('/src/dogBehavior.js')
+
+    assert.equal(DOG_SLEEP_AFTER_MS, 120000)
+    assert.equal(getDogSleepAfterMs(false), 120000)
+    assert.equal(getDogSleepAfterMs(true), 12000)
+
+    // Cat flow unchanged: idle pause can freeze cat on idle pose
+    assert.equal(
+      computeEffectiveIdlePaused({ companionId: 'cat', rawIdlePaused: true, pose: 'idle' }),
+      true
+    )
+
+    // Dog flow: idle pause must NOT freeze dog while awake/idle; only while on sleep strip
+    assert.equal(
+      computeEffectiveIdlePaused({ companionId: 'dog', rawIdlePaused: true, pose: 'idle' }),
+      false
+    )
+    assert.equal(
+      computeEffectiveIdlePaused({ companionId: 'dog', rawIdlePaused: true, pose: 'sitwag' }),
+      false
+    )
+    assert.equal(
+      computeEffectiveIdlePaused({ companionId: 'dog', rawIdlePaused: true, pose: 'sleep' }),
+      true
+    )
+
+    // Dog sleeps after 120s (or 12s in developerMode) or when rawIdlePaused arrives while awake
+    assert.equal(
+      evaluateDogInactivitySleep({ idleForMs: 11000, developerMode: true, pose: 'idle' }).shouldSleep,
+      false
+    )
+    assert.equal(
+      evaluateDogInactivitySleep({ idleForMs: 12000, developerMode: true, pose: 'idle' }).shouldSleep,
+      true
+    )
+    assert.equal(
+      evaluateDogInactivitySleep({ idleForMs: 5000, developerMode: false, rawIdlePaused: true, pose: 'idle' }).shouldSleep,
+      true
+    )
+    assert.equal(
+      evaluateDogInactivitySleep({ idleForMs: 20000, developerMode: true, pose: 'sleep' }).shouldSleep,
+      false
+    )
+
+    // Wakeup on input in Mascot.jsx plays wakeup via wakeToRef
+    const mascotSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/src/components/Mascot.jsx'), 'utf-8')
+    assert.ok(mascotSrc.includes('computeEffectiveIdlePaused({'))
+    assert.ok(mascotSrc.includes("if (!rawIdlePaused && wasRawIdle && poseRef.current === 'sleep')"))
+    assert.ok(mascotSrc.includes("playOneShot('wakeup'"))
+  })
+})
+
+test('dog global activity sleep/wake: typing resets clock, keystroke wakes sleeping dog, recent activity prevents sleep, cat unchanged', async () => {
+  await withViteSsr(async (server) => {
+    const {
+      evaluateDogInactivitySleep,
+      normalizeActivityReason,
+      shouldDogWakeOnActivity,
+      formatIdleLog,
+    } = await server.ssrLoadModule('/src/dogBehavior.js')
+
+    // (a) & (c) Recent typing/mouse activity prevents sleep (even in developerMode 12s)
+    assert.equal(normalizeActivityReason('typing_event'), 'typing')
+    assert.equal(normalizeActivityReason('cursor_moved'), 'mouse')
+    assert.equal(
+      evaluateDogInactivitySleep({ idleForMs: 3000, developerMode: true, pose: 'idle' }).shouldSleep,
+      false
+    )
+
+    // (b) Keystroke while sleeping triggers wake for dog; mouse respects >15px threshold
+    assert.equal(
+      shouldDogWakeOnActivity({ companionId: 'dog', pose: 'sleep', reason: 'typing' }),
+      true
+    )
+    assert.equal(
+      shouldDogWakeOnActivity({ companionId: 'dog', pose: 'sleep', reason: 'mouse', distancePx: 10, minMousePx: 15 }),
+      false
+    )
+    assert.equal(
+      shouldDogWakeOnActivity({ companionId: 'dog', pose: 'sleep', reason: 'mouse', distancePx: 20, minMousePx: 15 }),
+      true
+    )
+
+    // (d) Cat flow unchanged: shouldDogWakeOnActivity returns false for cat
+    assert.equal(
+      shouldDogWakeOnActivity({ companionId: 'cat', pose: 'sleep', reason: 'typing' }),
+      false
+    )
+
+    // Log format includes reason=
+    assert.equal(
+      formatIdleLog({ companionId: 'dog', state: 'awake', reason: 'typing', afterMs: 4200 }),
+      '[idle] companion=dog state=awake reason=typing after_ms=4200'
+    )
+
+    // Mascot.jsx wires global power:activity + typing:activity into lastActivityRef before early return
+    const mascotSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/src/components/Mascot.jsx'), 'utf-8')
+    assert.ok(mascotSrc.includes("window.api.on('power:activity'"))
+    assert.ok(mascotSrc.includes("recordGlobalActivityRef.current('typing', now)"))
+    assert.ok(mascotSrc.includes('idleForMs: Date.now() - lastActivityRef.current'))
   })
 })

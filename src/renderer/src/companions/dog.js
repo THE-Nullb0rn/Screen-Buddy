@@ -16,7 +16,7 @@ export const DOG_ANIM_ALIASES = {
   stalk: { anim: 'walk' },
   sleep: { anim: 'sleep' },
   eat: { anim: 'eat' },
-  drink: { anim: 'eat' }, // TODO: add separate drink strip when available
+  drink: { anim: 'eat', mode: 'loop' }, // TODO: add separate drink strip when available
   fall: { anim: 'fall' },
   drag: { anim: 'drag' },
   pet: { anim: 'pet' },
