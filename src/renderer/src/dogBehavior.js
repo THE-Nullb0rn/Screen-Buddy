@@ -435,14 +435,18 @@ export function evaluateDogReactionCooldown({
   return nowMs - lastReactionAt >= cooldownMs
 }
 
-export const DOG_SLEEP_AFTER_MS = 2 * 60 * 1000 // 2 minutes (same as SLEEP_AFTER_MS)
+export const INACTIVITY_SLEEP_AFTER_MS = 2 * 60 * 1000 // 2 minutes for both companions
+export const SLEEP_FREEZE_MIN_MS = 1500
 
-export function getDogSleepAfterMs(developerMode = false) {
-  return developerMode ? Math.round(DOG_SLEEP_AFTER_MS / 10) : DOG_SLEEP_AFTER_MS
+export function getInactivitySleepAfterMs(developerMode = false) {
+  return developerMode ? Math.round(INACTIVITY_SLEEP_AFTER_MS / 10) : INACTIVITY_SLEEP_AFTER_MS
+}
+
+export function getSleepFreezeDelayMs(cycleMs = 0) {
+  return Math.max(SLEEP_FREEZE_MIN_MS, Math.round(cycleMs || 0))
 }
 
 export function computeEffectiveIdlePaused({
-  companionId = 'cat',
   rawIdlePaused = false,
   isReminder = false,
   hungerActive = false,
@@ -451,6 +455,7 @@ export function computeEffectiveIdlePaused({
   dragging = false,
   isCareActive = false,
   pose = 'idle',
+  sleepFreezeReady = false,
 } = {}) {
   const base = Boolean(
     rawIdlePaused &&
@@ -462,13 +467,10 @@ export function computeEffectiveIdlePaused({
     !isCareActive
   )
   if (!base) return false
-  if (companionId === 'dog') {
-    return pose === 'sleep'
-  }
-  return true
+  return pose === 'sleep' && Boolean(sleepFreezeReady)
 }
 
-export function evaluateDogInactivitySleep({
+export function evaluateInactivitySleep({
   idleForMs = 0,
   developerMode = false,
   rawIdlePaused = false,
@@ -483,8 +485,11 @@ export function evaluateDogInactivitySleep({
   isMoving = false,
   paused = false,
   animTestActive = false,
+  hungerActive = false,
+  thirstActive = false,
+  pomodoroCelebrating = false,
 } = {}) {
-  const sleepAfterMs = getDogSleepAfterMs(developerMode)
+  const sleepAfterMs = getInactivitySleepAfterMs(developerMode)
   if (
     pose === 'sleep' ||
     isWakingUp ||
@@ -496,7 +501,10 @@ export function evaluateDogInactivitySleep({
     chatOpen ||
     isMoving ||
     paused ||
-    animTestActive
+    animTestActive ||
+    hungerActive ||
+    thirstActive ||
+    pomodoroCelebrating
   ) {
     return { shouldSleep: false, sleepAfterMs, reason: 'blocked' }
   }
@@ -519,14 +527,13 @@ export function normalizeActivityReason(rawReason = '') {
   return 'click'
 }
 
-export function shouldDogWakeOnActivity({
-  companionId = 'cat',
+export function shouldWakeOnActivity({
   pose = 'idle',
   reason = 'click',
   distancePx = 0,
   minMousePx = 15,
 } = {}) {
-  if (companionId !== 'dog' || pose !== 'sleep') return false
+  if (pose !== 'sleep') return false
   if (reason === 'mouse' && distancePx > 0 && distancePx <= minMousePx) return false
   return true
 }
@@ -536,6 +543,8 @@ export function formatIdleLog({
   state = 'awake',
   reason = 'timeout',
   afterMs = 0,
+  frozenOn = null,
 } = {}) {
-  return `[idle] companion=${companionId} state=${state} reason=${reason} after_ms=${Math.max(0, Math.round(afterMs))}`
+  const base = `[idle] companion=${companionId} state=${state} reason=${reason} after_ms=${Math.max(0, Math.round(afterMs))}`
+  return frozenOn ? `${base} frozen_on=${frozenOn}` : base
 }

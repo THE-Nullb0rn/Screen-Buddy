@@ -13,10 +13,11 @@ import {
   nextZoomiesDelayMs,
   planZoomiesRun,
   evaluateDogReactionCooldown,
+  getSleepFreezeDelayMs,
   computeEffectiveIdlePaused,
-  evaluateDogInactivitySleep,
+  evaluateInactivitySleep,
   normalizeActivityReason,
-  shouldDogWakeOnActivity,
+  shouldWakeOnActivity,
   formatIdleLog,
 } from '../dogBehavior.js'
 import { useMood, moodModifiers, MOOD_EMOJIS } from '../hooks/useMood'
@@ -107,8 +108,6 @@ export const REACTION_COOLDOWN_IDLE_MS = 180000
 
 const FALLBACK_WIDTH = SPRITE_WIDTH
 const FALLBACK_HEIGHT = SPRITE_HEIGHT
-const SLEEP_AFTER_MS = 2 * 60 * 1000
-const SLEEP_CHANCE = 0.4
 
 export const ONE_SHOT_ANIMATIONS = new Set(['yawn', 'pounce', 'crouch', 'crouchpounce', 'jump', 'wakeup', 'gift', 'knockoff', 'annoyed', 'sad', 'standup', 'sitdown', 'stretch', 'lookaround', 'tailflick', 'eat', 'drink', 'headtilt', 'playbow', 'land'])
 
@@ -717,8 +716,38 @@ export default function Mascot({
   const isNeedSit =
     (hungerState === 'ACTIVE' && hungerBehavior === 'sit') ||
     (thirstState === 'ACTIVE' && thirstBehavior === 'sit')
+  const [sleepFreezeReady, setSleepFreezeReady] = useState(false)
+  const sleepFreezeReadyRef = useRef(false)
+  sleepFreezeReadyRef.current = sleepFreezeReady
+  const sleepFreezeTimerRef = useRef(null)
+  const lastDrawnFrameRef = useRef({ anim: 'idle', frame: 0 })
+
+  useEffect(() => {
+    if (pose !== 'sleep') {
+      if (sleepFreezeTimerRef.current) {
+        clearTimeout(sleepFreezeTimerRef.current)
+        sleepFreezeTimerRef.current = null
+      }
+      if (sleepFreezeReadyRef.current) {
+        setSleepFreezeReady(false)
+      }
+    }
+  }, [pose, companion.id])
+
+  const handleFrameDrawn = useCallback(({ anim, frame, cycleMs }) => {
+    lastDrawnFrameRef.current = { anim, frame }
+    if (poseRef.current === 'sleep' && anim === 'sleep' && !sleepFreezeReadyRef.current && !sleepFreezeTimerRef.current) {
+      const delayMs = getSleepFreezeDelayMs(cycleMs)
+      sleepFreezeTimerRef.current = setTimeout(() => {
+        sleepFreezeTimerRef.current = null
+        if (poseRef.current === 'sleep') {
+          setSleepFreezeReady(true)
+        }
+      }, delayMs)
+    }
+  }, [])
+
   const effectiveIdlePaused = computeEffectiveIdlePaused({
-    companionId: companion.id,
     rawIdlePaused,
     isReminder,
     hungerActive: hungerState === 'ACTIVE',
@@ -727,6 +756,7 @@ export default function Mascot({
     dragging,
     isCareActive,
     pose,
+    sleepFreezeReady,
   })
   const [animTestOverride, setAnimTestOverride] = useState(null)
   const animTestTimerRef = useRef(null)
@@ -878,8 +908,7 @@ export default function Mascot({
     const normalized = normalizeActivityReason(reason)
     lastActivityRef.current = Math.max(lastActivityRef.current, nowMs)
     if (
-      shouldDogWakeOnActivity({
-        companionId: companionRef.current.id,
+      shouldWakeOnActivity({
         pose: poseRef.current,
         reason: normalized,
         distancePx,
@@ -898,7 +927,6 @@ export default function Mascot({
   useEffect(() => {
     if (!window.api?.on) return undefined
     return window.api.on('power:activity', (payload) => {
-      if (companionRef.current.id !== 'dog') return
       const reason = normalizeActivityReason(payload?.reason)
       const ts = typeof payload?.timestamp === 'number' ? payload.timestamp : Date.now()
       recordGlobalActivityRef.current(reason, ts)
@@ -916,22 +944,24 @@ export default function Mascot({
     const reason = currentIdleLogState === 'awake'
       ? (pendingWakeReasonRef.current || 'click')
       : 'timeout'
+    const frozenOn = currentIdleLogState === 'paused'
+      ? `${lastDrawnFrameRef.current.anim}:${lastDrawnFrameRef.current.frame}`
+      : null
     idleLogStateRef.current = { state: currentIdleLogState, enteredAt: now }
     console.log(formatIdleLog({
       companionId: companion.id,
       state: currentIdleLogState,
       reason,
       afterMs,
+      frozenOn,
     }))
   }, [companion.id, currentIdleLogState])
 
-  // Dog inactivity -> sleep first (idle pause only freezes dog while on sleep strip)
-  const prevRawIdlePausedForDogRef = useRef(rawIdlePaused)
+  // Shared inactivity -> sleep first (both companions); idle pause freezes only after sleep strip has rendered
+  const prevRawIdlePausedRef = useRef(rawIdlePaused)
   useEffect(() => {
-    const wasRawIdle = prevRawIdlePausedForDogRef.current
-    prevRawIdlePausedForDogRef.current = rawIdlePaused
-
-    if (companion.id !== 'dog') return undefined
+    const wasRawIdle = prevRawIdlePausedRef.current
+    prevRawIdlePausedRef.current = rawIdlePaused
 
     if (!rawIdlePaused && wasRawIdle && poseRef.current === 'sleep') {
       pendingWakeReasonRef.current = 'mouse'
@@ -939,15 +969,15 @@ export default function Mascot({
       return undefined
     }
 
-    const checkDogSleep = () => {
-      const decision = evaluateDogInactivitySleep({
+    const checkInactivitySleep = () => {
+      const decision = evaluateInactivitySleep({
         idleForMs: Date.now() - lastActivityRef.current,
         developerMode: Boolean(developerMode),
         rawIdlePaused,
         pose: poseRef.current,
         isWakingUp: wakingUpRef.current,
         dragging: Boolean(draggingRef.current || dragPointerDownRef.current),
-        falling: Boolean(fallingRef.current),
+        falling: Boolean(fallingRef.current || fallRafRef.current),
         isCareActive: Boolean(isCareActive),
         isReminder: Boolean(isReminder),
         mediaPlaying: Boolean(mediaPlayingRef.current),
@@ -955,6 +985,9 @@ export default function Mascot({
         isMoving: Boolean(walkTweenRef.current || activeMoveHandleRef.current),
         paused: Boolean(pausedRef.current),
         animTestActive: Boolean(animTestOverride),
+        hungerActive: hungerState === 'ACTIVE',
+        thirstActive: thirstState === 'ACTIVE',
+        pomodoroCelebrating: Boolean(pomodoroCelebrating),
       })
       if (decision.shouldSleep) {
         clearTimeout(roamTimeoutRef.current)
@@ -965,18 +998,14 @@ export default function Mascot({
       }
     }
 
-    checkDogSleep()
-    const id = setInterval(checkDogSleep, 1000)
+    checkInactivitySleep()
+    const id = setInterval(checkInactivitySleep, 1000)
     return () => clearInterval(id)
-  }, [companion.id, developerMode, rawIdlePaused, isCareActive, isReminder, chatState, animTestOverride])
+  }, [companion.id, developerMode, rawIdlePaused, isCareActive, isReminder, chatState, animTestOverride, hungerState, thirstState, pomodoroCelebrating])
 
-  // Dog wakes with wakeup animation on significant cursor movement (> 15px) while sleeping
+  // Wake with wakeup animation on significant cursor movement (> 15px) while sleeping (both companions)
   const prevSleepCursorRef = useRef(null)
   useEffect(() => {
-    if (companion.id !== 'dog') {
-      prevSleepCursorRef.current = null
-      return
-    }
     if (!cursorOffset || typeof cursorOffset.x !== 'number' || typeof cursorOffset.y !== 'number') return
     if (!prevSleepCursorRef.current) {
       prevSleepCursorRef.current = { x: cursorOffset.x, y: cursorOffset.y }
@@ -987,7 +1016,7 @@ export default function Mascot({
       prevSleepCursorRef.current = { x: cursorOffset.x, y: cursorOffset.y }
       recordGlobalActivityRef.current('mouse', Date.now(), dist)
     }
-  }, [companion.id, cursorOffset])
+  }, [cursorOffset])
 
   const measure = useCallback(() => ({
     width: SPRITE_WIDTH,    // always the sprite, never the container
@@ -3217,9 +3246,7 @@ export default function Mascot({
   useEffect(() => {
     const unsub = window.api.on('typing:activity', () => {
       const now = Date.now()
-      if (companionRef.current.id === 'dog') {
-        recordGlobalActivityRef.current('typing', now)
-      }
+      recordGlobalActivityRef.current('typing', now)
       const isHiddenNow = pausedRef.current
       const isDraggingNow = draggingRef.current || dragPointerDownRef.current
       const isFallingNow = fallingRef.current || Boolean(fallRafRef.current)
@@ -3633,30 +3660,6 @@ export default function Mascot({
         return
       }
       if (stayPutRef.current) {
-        if (
-          !effectiveIdlePausedRef.current &&
-          !draggingRef.current &&
-          !dragPointerDownRef.current &&
-          poseRef.current === 'idle' &&
-          !oneShotPoseRef.current &&
-          !isChainActiveRef.current &&
-          !walkTweenRef.current &&
-          !mediaPlayingRef.current
-        ) {
-          const mods = moodModifiers(moodRef.current)
-          const idleFor = Date.now() - lastInteractRef.current
-          const sleepChance = isLowBatteryRef.current ? Math.min(1, SLEEP_CHANCE * 2) : SLEEP_CHANCE
-          const effectiveSleepAfterMs = SLEEP_AFTER_MS * mods.sleepDelay
-          if (idleFor >= effectiveSleepAfterMs && Math.random() < sleepChance) {
-            setWalkMs(0)
-            poseRef.current = 'sleep'
-            setPose('sleep')
-            if (isDebugRef.current) {
-              console.log('[Mascot] Roam outcome: started sleep (stay put)')
-            }
-            return
-          }
-        }
         if (isDebugRef.current) {
           console.log('[Mascot] Roam outcome: blocked by guard (stay put), next attempt in 5000ms')
         }
@@ -3719,20 +3722,6 @@ export default function Mascot({
         return
       }
 
-      const mods = moodModifiers(moodRef.current)
-      const idleFor = Date.now() - lastInteractRef.current
-      const sleepChance = isLowBatteryRef.current ? Math.min(1, SLEEP_CHANCE * 2) : SLEEP_CHANCE
-      const effectiveSleepAfterMs = SLEEP_AFTER_MS * mods.sleepDelay
-      if (!mediaPlayingRef.current && idleFor >= effectiveSleepAfterMs && Math.random() < sleepChance) {
-        setWalkMs(0)
-        poseRef.current = 'sleep'
-        setPose('sleep')
-        if (isDebugRef.current) {
-          console.log('[Mascot] Roam outcome: started sleep')
-        }
-        return
-      }
-
       // Check activity gap: do not start anything if inside ACTIVITY_GAP_MIN_MS of last activity
       const timeSinceActivity = Date.now() - lastActivityEndRef.current
       if (timeSinceActivity < ACTIVITY_GAP_MIN_MS) {
@@ -3745,6 +3734,7 @@ export default function Mascot({
       }
 
       // Roll roam chance (50% base chance to walk, otherwise sit still)
+      const mods = moodModifiers(moodRef.current)
       let effectiveRoamChance = ROAM_CHANCE * mods.roamChance
       if (mods.roamChanceCap !== null) {
         effectiveRoamChance = Math.min(mods.roamChanceCap, effectiveRoamChance)
@@ -6881,6 +6871,7 @@ export default function Mascot({
               dragging ||
               falling
             )}
+            onFrameDrawn={handleFrameDrawn}
             onHoldTimeout={() => {
               oneShotPoseRef.current = null
               setOneShotPose(null)

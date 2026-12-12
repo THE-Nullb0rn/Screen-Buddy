@@ -443,112 +443,86 @@ test('hold watchdog fires after 2500ms, cancels on new request, and skips exempt
   })
 })
 
-test('dog inactivity: sleep precedes idle pause, developer mode divides sleep threshold by 10, cat flow unchanged', async () => {
+test('shared inactivity/sleep/wake parity for cat and dog + freeze-only-after-sleep-drawn guard', async () => {
   await withViteSsr(async (server) => {
     const {
-      DOG_SLEEP_AFTER_MS,
-      getDogSleepAfterMs,
+      INACTIVITY_SLEEP_AFTER_MS,
+      SLEEP_FREEZE_MIN_MS,
+      getInactivitySleepAfterMs,
+      getSleepFreezeDelayMs,
       computeEffectiveIdlePaused,
-      evaluateDogInactivitySleep,
-    } = await server.ssrLoadModule('/src/dogBehavior.js')
-
-    assert.equal(DOG_SLEEP_AFTER_MS, 120000)
-    assert.equal(getDogSleepAfterMs(false), 120000)
-    assert.equal(getDogSleepAfterMs(true), 12000)
-
-    // Cat flow unchanged: idle pause can freeze cat on idle pose
-    assert.equal(
-      computeEffectiveIdlePaused({ companionId: 'cat', rawIdlePaused: true, pose: 'idle' }),
-      true
-    )
-
-    // Dog flow: idle pause must NOT freeze dog while awake/idle; only while on sleep strip
-    assert.equal(
-      computeEffectiveIdlePaused({ companionId: 'dog', rawIdlePaused: true, pose: 'idle' }),
-      false
-    )
-    assert.equal(
-      computeEffectiveIdlePaused({ companionId: 'dog', rawIdlePaused: true, pose: 'sitwag' }),
-      false
-    )
-    assert.equal(
-      computeEffectiveIdlePaused({ companionId: 'dog', rawIdlePaused: true, pose: 'sleep' }),
-      true
-    )
-
-    // Dog sleeps after 120s (or 12s in developerMode) or when rawIdlePaused arrives while awake
-    assert.equal(
-      evaluateDogInactivitySleep({ idleForMs: 11000, developerMode: true, pose: 'idle' }).shouldSleep,
-      false
-    )
-    assert.equal(
-      evaluateDogInactivitySleep({ idleForMs: 12000, developerMode: true, pose: 'idle' }).shouldSleep,
-      true
-    )
-    assert.equal(
-      evaluateDogInactivitySleep({ idleForMs: 5000, developerMode: false, rawIdlePaused: true, pose: 'idle' }).shouldSleep,
-      true
-    )
-    assert.equal(
-      evaluateDogInactivitySleep({ idleForMs: 20000, developerMode: true, pose: 'sleep' }).shouldSleep,
-      false
-    )
-
-    // Wakeup on input in Mascot.jsx plays wakeup via wakeToRef
-    const mascotSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/src/components/Mascot.jsx'), 'utf-8')
-    assert.ok(mascotSrc.includes('computeEffectiveIdlePaused({'))
-    assert.ok(mascotSrc.includes("if (!rawIdlePaused && wasRawIdle && poseRef.current === 'sleep')"))
-    assert.ok(mascotSrc.includes("playOneShot('wakeup'"))
-  })
-})
-
-test('dog global activity sleep/wake: typing resets clock, keystroke wakes sleeping dog, recent activity prevents sleep, cat unchanged', async () => {
-  await withViteSsr(async (server) => {
-    const {
-      evaluateDogInactivitySleep,
+      evaluateInactivitySleep,
       normalizeActivityReason,
-      shouldDogWakeOnActivity,
+      shouldWakeOnActivity,
       formatIdleLog,
     } = await server.ssrLoadModule('/src/dogBehavior.js')
 
-    // (a) & (c) Recent typing/mouse activity prevents sleep (even in developerMode 12s)
+    // 1. Thresholds: 120s normal, 12s in developerMode (shared for both cat and dog)
+    assert.equal(INACTIVITY_SLEEP_AFTER_MS, 120000)
+    assert.equal(getInactivitySleepAfterMs(false), 120000)
+    assert.equal(getInactivitySleepAfterMs(true), 12000)
+    assert.equal(SLEEP_FREEZE_MIN_MS, 1500)
+    assert.equal(getSleepFreezeDelayMs(800), 1500)
+    assert.equal(getSleepFreezeDelayMs(3750), 3750)
+
+    // 2. Parity: identical inputs produce identical sleep/wake results for cat and dog
+    for (const id of ['cat', 'dog']) {
+      assert.equal(
+        evaluateInactivitySleep({ companionId: id, idleForMs: 3000, developerMode: true, pose: 'idle' }).shouldSleep,
+        false
+      )
+      assert.equal(
+        evaluateInactivitySleep({ companionId: id, idleForMs: 12000, developerMode: true, pose: 'idle' }).shouldSleep,
+        true
+      )
+      assert.equal(
+        evaluateInactivitySleep({ companionId: id, idleForMs: 120000, developerMode: false, pose: 'idle' }).shouldSleep,
+        true
+      )
+      // Blockers prevent sleep
+      for (const blocker of ['isCareActive', 'isReminder', 'dragging', 'falling', 'mediaPlaying', 'chatOpen', 'paused', 'animTestActive', 'isMoving']) {
+        assert.equal(
+          evaluateInactivitySleep({ companionId: id, idleForMs: 120000, pose: 'idle', [blocker]: true }).shouldSleep,
+          false,
+          `Expected ${blocker} to block sleep for ${id}`
+        )
+      }
+    }
+
+    // 3. Shared wake on typing & mouse (>15px) for both companions
     assert.equal(normalizeActivityReason('typing_event'), 'typing')
     assert.equal(normalizeActivityReason('cursor_moved'), 'mouse')
+    assert.equal(shouldWakeOnActivity({ pose: 'sleep', reason: 'typing' }), true)
+    assert.equal(shouldWakeOnActivity({ pose: 'sleep', reason: 'mouse', distancePx: 10, minMousePx: 15 }), false)
+    assert.equal(shouldWakeOnActivity({ pose: 'sleep', reason: 'mouse', distancePx: 20, minMousePx: 15 }), true)
+    assert.equal(shouldWakeOnActivity({ pose: 'idle', reason: 'typing' }), false)
+
+    // 4. Freeze-on-wrong-frame guard (Part 3): never freeze before sleep strip has rendered & held >= 1500ms
     assert.equal(
-      evaluateDogInactivitySleep({ idleForMs: 3000, developerMode: true, pose: 'idle' }).shouldSleep,
+      computeEffectiveIdlePaused({ rawIdlePaused: true, pose: 'idle', sleepFreezeReady: false }),
       false
     )
-
-    // (b) Keystroke while sleeping triggers wake for dog; mouse respects >15px threshold
     assert.equal(
-      shouldDogWakeOnActivity({ companionId: 'dog', pose: 'sleep', reason: 'typing' }),
+      computeEffectiveIdlePaused({ rawIdlePaused: true, pose: 'sleep', sleepFreezeReady: false }),
+      false
+    )
+    assert.equal(
+      computeEffectiveIdlePaused({ rawIdlePaused: true, pose: 'sleep', sleepFreezeReady: true }),
       true
     )
+
+    // 5. Log format includes reason= and frozen_on=
     assert.equal(
-      shouldDogWakeOnActivity({ companionId: 'dog', pose: 'sleep', reason: 'mouse', distancePx: 10, minMousePx: 15 }),
-      false
-    )
-    assert.equal(
-      shouldDogWakeOnActivity({ companionId: 'dog', pose: 'sleep', reason: 'mouse', distancePx: 20, minMousePx: 15 }),
-      true
+      formatIdleLog({ companionId: 'cat', state: 'paused', reason: 'timeout', afterMs: 120000, frozenOn: 'sleep:2' }),
+      '[idle] companion=cat state=paused reason=timeout after_ms=120000 frozen_on=sleep:2'
     )
 
-    // (d) Cat flow unchanged: shouldDogWakeOnActivity returns false for cat
-    assert.equal(
-      shouldDogWakeOnActivity({ companionId: 'cat', pose: 'sleep', reason: 'typing' }),
-      false
-    )
-
-    // Log format includes reason=
-    assert.equal(
-      formatIdleLog({ companionId: 'dog', state: 'awake', reason: 'typing', afterMs: 4200 }),
-      '[idle] companion=dog state=awake reason=typing after_ms=4200'
-    )
-
-    // Mascot.jsx wires global power:activity + typing:activity into lastActivityRef before early return
+    // 6. Mascot.jsx wires shared global power:activity, typing:activity, onFrameDrawn, and no companion-specific sleep branch
     const mascotSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/src/components/Mascot.jsx'), 'utf-8')
-    assert.ok(mascotSrc.includes("window.api.on('power:activity'"))
+    assert.ok(mascotSrc.includes('onFrameDrawn={handleFrameDrawn}'))
+    assert.ok(mascotSrc.includes('evaluateInactivitySleep({'))
     assert.ok(mascotSrc.includes("recordGlobalActivityRef.current('typing', now)"))
-    assert.ok(mascotSrc.includes('idleForMs: Date.now() - lastActivityRef.current'))
+    assert.ok(!mascotSrc.includes('evaluateDogInactivitySleep'))
+    assert.ok(!mascotSrc.includes('evaluateCatIdlePauseSleep'))
   })
 })

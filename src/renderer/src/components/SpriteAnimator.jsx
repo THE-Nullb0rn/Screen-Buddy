@@ -961,6 +961,7 @@ export default function SpriteAnimator({
   idlePaused = false,
   holdExempt = false,
   onHoldTimeout = null,
+  onFrameDrawn = null,
   ...rest
 }) {
   const companion = getCompanion(companionId)
@@ -969,6 +970,8 @@ export default function SpriteAnimator({
   const canvasRef = useRef(null)
   const onShownRef = useRef(onShown)
   onShownRef.current = onShown
+  const onFrameDrawnRef = useRef(onFrameDrawn)
+  onFrameDrawnRef.current = onFrameDrawn
   const lastShownAssetKeyRef = useRef(null)
 
   const [holdFallbackIdle, setHoldFallbackIdle] = useState(false)
@@ -1350,6 +1353,11 @@ export default function SpriteAnimator({
         displayHeight
       )
     }
+
+    const totalFrames = activeAsset.isStrip ? (activeAsset.stripConfig?.frames || 1) : 1
+    const fps = (activeAsset.isStrip ? (activeAsset.stripConfig?.fps || 1) : 1) * (activeAsset.fpsMultiplier || 1)
+    const cycleMs = fps > 0 ? Math.round((totalFrames / fps) * 1000) : 0
+    onFrameDrawnRef.current?.({ anim: activeAsset.animName, frame: currentFrame, cycleMs })
 
     if (lastShownAssetKeyRef.current !== targetAssetKey) {
       lastShownAssetKeyRef.current = targetAssetKey

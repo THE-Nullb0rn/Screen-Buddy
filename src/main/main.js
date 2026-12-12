@@ -4954,7 +4954,7 @@ function registerIpcHandlers() {
 
         // Check idle timeout if pauseAnimationIdle is enabled
         if (settings?.pauseAnimationIdle) {
-          const idleTimeoutMs = (settings?.developerMode && settings?.companion === 'dog') ? 12000 : 120000
+          const idleTimeoutMs = settings?.developerMode ? 12000 : 120000
           if (!isSystemIdleState && now - lastUserActivityTime >= idleTimeoutMs) {
             isSystemIdleState = true
             console.log(`[power] System idle (no activity for ${Math.round(idleTimeoutMs / 1000)}s; last activity was ${lastActivityReason}) - pausing animation`)
@@ -5593,17 +5593,18 @@ function registerPowerMonitor() {
   updateIdlePollTimer = function () {
     stopIdlePollTimer()
 
-    // Poll cursor when (pauseAnimationIdle is ON or companion is dog) and eyeTracking is OFF.
-    // When eyeTracking is ON, startEyeTrackingPolling already tracks cursor movement & idle state.
-    if ((settings?.pauseAnimationIdle || settings?.companion === 'dog') && !settings?.eyeTracking) {
+    // Poll cursor when eyeTracking is OFF so global mouse activity & idle state work for both companions.
+    if (!settings?.eyeTracking) {
       idlePollTimer = setInterval(async () => {
         const now = Date.now()
-        const idleTimeoutMs = (settings?.developerMode && settings?.companion === 'dog') ? 12000 : 120000
-        if (!isSystemIdleState && now - lastUserActivityTime >= idleTimeoutMs) {
-          isSystemIdleState = true
-          console.log(`[power] System idle (no activity for ${Math.round(idleTimeoutMs / 1000)}s; last activity was ${lastActivityReason}) - pausing animation`)
-          if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
-            mainWindow.webContents.send('power:idle', true, lastActivityReason)
+        if (settings?.pauseAnimationIdle) {
+          const idleTimeoutMs = settings?.developerMode ? 12000 : 120000
+          if (!isSystemIdleState && now - lastUserActivityTime >= idleTimeoutMs) {
+            isSystemIdleState = true
+            console.log(`[power] System idle (no activity for ${Math.round(idleTimeoutMs / 1000)}s; last activity was ${lastActivityReason}) - pausing animation`)
+            if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+              mainWindow.webContents.send('power:idle', true, lastActivityReason)
+            }
           }
         }
 
