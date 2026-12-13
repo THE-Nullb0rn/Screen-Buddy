@@ -120,3 +120,68 @@ export function useCompanion(companionId) {
     }
   }, [normalized])
 }
+
+/**
+ * Defined next-state successors for every one-shot animation in cat & dog manifests.
+ * Ensures no mode='once' animation freezes indefinitely without a defined exit.
+ */
+export const ANIMATION_SUCCESSORS = {
+  eat: 'idle',
+  drink: 'idle',
+  wakeup: 'idle',
+  headtilt: 'idle',
+  playbow: 'idle',
+  stretch: 'idle',
+  land: 'idle',
+  annoyed: 'idle',
+  crouchpounce: 'idle',
+  curious: 'idle',
+  gift: 'idle',
+  groom: 'idle',
+  jump: 'idle',
+  knockoff: 'idle',
+  lookaround: 'idle',
+  proud: 'idle',
+  sad: 'idle',
+  sitdown: 'idle',
+  standup: 'standidle',
+  standidle: 'sitdown',
+  tailflick: 'idle',
+  toyplay: 'idle',
+  yawn: 'idle',
+}
+
+export function getAnimationSuccessor(companionId, animName) {
+  const c = getCompanion(companionId)
+  const cfg = c.animsManifest?.animations?.[animName]
+  if (!cfg || cfg.mode !== 'once') return animName || 'idle'
+  return ANIMATION_SUCCESSORS[animName] || 'idle'
+}
+
+/**
+ * Single source of truth for whether the companion wears headphones across all
+ * window modes (mascot and treatment) and card states (reminders/needs).
+ */
+export function shouldWearHeadphones({
+  hasCapability = false,
+  headphonesOverride = null,
+  mediaPlaying = false,
+  paused = false,
+  dragging = false,
+  falling = false,
+  isAsleep = false,
+  pomodoroCelebrating = false,
+} = {}) {
+  if (!hasCapability) return false
+  if (headphonesOverride !== null && headphonesOverride !== undefined) {
+    return Boolean(headphonesOverride)
+  }
+  return Boolean(
+    mediaPlaying &&
+    !paused &&
+    !dragging &&
+    !falling &&
+    !isAsleep &&
+    !pomodoroCelebrating
+  )
+}

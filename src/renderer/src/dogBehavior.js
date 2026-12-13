@@ -558,3 +558,69 @@ export function formatIdleLog({
   const base = `[idle] companion=${companionId} state=${state} reason=${reason} after_ms=${Math.max(0, Math.round(afterMs))}`
   return frozenOn ? `${base} frozen_on=${frozenOn}` : base
 }
+
+// ── Smooth Run <-> Walk Speed Ramp & Hysteresis ──────────────────────────────
+export const SPEED_RAMP_DURATION_MS = 500 // 400-600 ms smooth transition
+export const SPEED_CLASS_HYSTERESIS_MS = 1200 // min 1.2s between run <-> walk switches
+export const SPEED_RAMP_MIDPOINT_PX_S = 105 // midpoint between walk (85) and run (130)
+
+export function evaluateSpeedRampStep({
+  startSpeed = DOG_WALK_SPEED_PX_S,
+  targetSpeed = DOG_WALK_SPEED_PX_S,
+  elapsedMs = 0,
+  durationMs = SPEED_RAMP_DURATION_MS,
+  midpointPxS = SPEED_RAMP_MIDPOINT_PX_S,
+} = {}) {
+  const t = durationMs > 0 ? Math.max(0, Math.min(1, elapsedMs / durationMs)) : 1
+  const eased = t * t * (3 - 2 * t)
+  const speedPxPerSec = Math.max(0, startSpeed + (targetSpeed - startSpeed) * eased)
+  const anim = speedPxPerSec >= midpointPxS ? 'run' : 'walk'
+  return { speedPxPerSec, anim, ramping: t < 1 }
+}
+
+export function createSpeedRampController({
+  initialSpeed = DOG_WALK_SPEED_PX_S,
+  initialAnim = 'walk',
+  rampDurationMs = SPEED_RAMP_DURATION_MS,
+  hysteresisMs = SPEED_CLASS_HYSTERESIS_MS,
+  midpointPxS = SPEED_RAMP_MIDPOINT_PX_S,
+} = {}) {
+  let currentSpeed = initialSpeed
+  let startSpeed = initialSpeed
+  let targetSpeed = initialSpeed
+  let rampStartAtMs = 0
+  let currentAnim = initialAnim
+  let lastAnimSwitchAtMs = -Infinity
+
+  function setTarget({ targetSpeed: nextTarget, nowMs = Date.now() } = {}) {
+    startSpeed = currentSpeed
+    targetSpeed = Math.max(0, nextTarget)
+    rampStartAtMs = nowMs
+  }
+
+  function step(nowMs = Date.now()) {
+    const res = evaluateSpeedRampStep({
+      startSpeed,
+      targetSpeed,
+      elapsedMs: Math.max(0, nowMs - rampStartAtMs),
+      durationMs: rampDurationMs,
+      midpointPxS,
+    })
+    currentSpeed = res.speedPxPerSec
+    if (res.anim !== currentAnim && nowMs - lastAnimSwitchAtMs >= hysteresisMs) {
+      currentAnim = res.anim
+      lastAnimSwitchAtMs = nowMs
+    }
+    return {
+      speedPxPerSec: currentSpeed,
+      anim: currentAnim,
+      ramping: res.ramping,
+    }
+  }
+
+  return {
+    setTarget,
+    step,
+    getState: () => ({ currentSpeed, targetSpeed, currentAnim, lastAnimSwitchAtMs }),
+  }
+}

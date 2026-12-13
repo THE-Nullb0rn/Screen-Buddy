@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import './Mascot.css'
 import SpriteAnimator, { SPEED_FACTORS } from './SpriteAnimator'
-import { getCompanion, resolveCompanionAnim } from '../companions/index.js'
+import { getCompanion, resolveCompanionAnim, shouldWearHeadphones } from '../companions/index.js'
 import {
   DOG_WALK_SPEED_PX_S,
   DOG_RUN_SPEED_PX_S,
@@ -19,6 +19,9 @@ import {
   normalizeActivityReason,
   shouldWakeOnActivity,
   formatIdleLog,
+  SPEED_RAMP_DURATION_MS,
+  SPEED_CLASS_HYSTERESIS_MS,
+  evaluateSpeedRampStep,
 } from '../dogBehavior.js'
 import { useMood, moodModifiers, MOOD_EMOJIS } from '../hooks/useMood'
 import { isFocusReactionEligible, pickFocusReactionAnimation } from '../focusReaction'
@@ -425,6 +428,8 @@ export default function Mascot({
   const walkTweenRef = useRef(null)
   const activeMoveHandleRef = useRef(null)
   const moveSeqRef = useRef(0)
+  const lastSpeedClassSwitchAtRef = useRef(0)
+  const lastActiveWalkSpeedRef = useRef(0)
   const liveWalkSpeedRef = useRef(1)
   const walkCyclesCompletedRef = useRef(0)
   const lastWalkReportRef = useRef({ at: 0, walking: false })
@@ -1751,6 +1756,7 @@ export default function Mascot({
     forcedDir = null,
     holdPose = false,
     skipStartAccent = false,
+    startSpeedOverride = null,
     onArrive,
     onAbort
   }) => {
@@ -1909,7 +1915,7 @@ export default function Mascot({
 
     // Single-tween guard: cancel any prior in-flight movement/timeout/waitForAnimShown before starting a new one.
     if (activeMoveHandleRef.current) {
-      activeMoveHandleRef.current.cancel()
+      activeMoveHandleRef.current.cancel(kind === 'retarget' ? 'retarget' : 'cancelled_by_new_move')
       activeMoveHandleRef.current = null
     }
 
@@ -1918,7 +1924,7 @@ export default function Mascot({
     let fallbackTimeout = null
     let cancelWaitShown = null
 
-    const cancelThisMove = () => {
+    const cancelThisMove = (cancelReason = 'cancelled_by_new_move') => {
       moveEnded = true
       if (fallbackTimeout) {
         clearTimeout(fallbackTimeout)
@@ -1929,6 +1935,9 @@ export default function Mascot({
         cancelWaitShown = null
       }
       if (walkTweenRef.current?.moveId === moveId) {
+        const tw = walkTweenRef.current
+        const elapsedMs = Math.max(0, Math.round(performance.now() - tw.startTime))
+        console.log(`[walk] segment end anim=${tw.anim} speed=${(tw.currentSpeedPxS ?? 0).toFixed(1)} reason=${cancelReason} elapsed_ms=${elapsedMs}`)
         walkTweenRef.current = null
       }
     }
@@ -1946,6 +1955,13 @@ export default function Mascot({
       if (activeMoveHandleRef.current?.id === moveId) {
         activeMoveHandleRef.current = null
       }
+      const twEnded = walkTweenRef.current
+      if (twEnded) {
+        const elapsedMs = Math.max(0, Math.round(performance.now() - twEnded.startTime))
+        const endReason = reason === 'complete' ? 'arrived' : reason
+        console.log(`[walk] segment end anim=${twEnded.anim} speed=0.0 reason=${endReason} elapsed_ms=${elapsedMs}`)
+      }
+      lastActiveWalkSpeedRef.current = 0
       walkTweenRef.current = null
       setWalkMs(0)
       if (holdPose) {
@@ -1989,10 +2005,12 @@ export default function Mascot({
       const startNow = performance.now()
       const moveSource = kind || (anim === 'run' ? 'run' : 'roam')
       console.log(`[move] start source=${moveSource} anim=${anim} from=(${Math.round(realStartX)},${Math.round(posRef.current.y)}) to=(${Math.round(targetX)},${Math.round(posRef.current.y)}) dist=${Math.round(realMoveDist)}`)
+      console.log(`[walk] segment start anim=${anim} speed=${groundSpeed.toFixed(1)} reason=${moveSource} elapsed_ms=0`)
       walkTweenRef.current = {
         moveId,
         kind: moveSource,
         anim,
+        dir,
         isDog,
         totalFrames,
         startX: realStartX,
@@ -2005,6 +2023,10 @@ export default function Mascot({
         lastTickNow: startNow,
         lastMoveSampleAt: startNow,
         duration: realDuration,
+        rampFromSpeed: Number.isFinite(startSpeedOverride) && startSpeedOverride > 0 ? startSpeedOverride : null,
+        rampToSpeed: groundSpeed,
+        currentSpeedPxS: Number.isFinite(startSpeedOverride) && startSpeedOverride > 0 ? startSpeedOverride : 0,
+        warnedWrongDrawnAnim: false,
         rafCount: 0,
         cyclesAccum: 0,
         ipcTimeTotalMs: 0,
@@ -3491,15 +3513,49 @@ export default function Mascot({
           return
         }
 
+        if (
+          !tween.warnedWrongDrawnAnim &&
+          currentDrawnAnimRef.current &&
+          currentDrawnAnimRef.current !== 'walk' &&
+          currentDrawnAnimRef.current !== 'run'
+        ) {
+          tween.warnedWrongDrawnAnim = true
+          console.warn(`[walk] WARN translating while drawn=${currentDrawnAnimRef.current}`)
+        }
+
         const elapsed = Math.max(0, now - tween.startTime)
         const { fraction, speedPxPerSec } = evalTrapezoidTween(elapsed, tween.duration, tween.dist)
+        let effectiveSpeedPxS = speedPxPerSec
+        if (tween.rampFromSpeed != null && tween.rampToSpeed != null && elapsed < SPEED_RAMP_DURATION_MS) {
+          const ramp = evaluateSpeedRampStep({
+            startSpeed: tween.rampFromSpeed,
+            targetSpeed: tween.rampToSpeed,
+            elapsedMs: elapsed,
+            durationMs: SPEED_RAMP_DURATION_MS,
+          })
+          effectiveSpeedPxS = ramp.speedPxPerSec
+          if (ramp.anim !== tween.anim && now - lastSpeedClassSwitchAtRef.current >= SPEED_CLASS_HYSTERESIS_MS) {
+            lastSpeedClassSwitchAtRef.current = now
+            tween.anim = ramp.anim
+            const nextMovePose = ramp.anim === 'walk'
+              ? (tween.dir === 'left' ? 'walk-left' : 'walk-right')
+              : (tween.dir === 'left' ? `${ramp.anim}-left` : `${ramp.anim}-right`)
+            if (poseRef.current !== nextMovePose) {
+              poseRef.current = nextMovePose
+              setPose(nextMovePose)
+            }
+          }
+        }
+        tween.currentSpeedPxS = effectiveSpeedPxS
+        lastActiveWalkSpeedRef.current = effectiveSpeedPxS
+
         const targetX = tween.targetX
         const newX = tween.startX + (targetX - tween.startX) * fraction
 
         const strideL = Math.max(1, tween.strideL || WALK_PX_PER_CYCLE)
         const baseFps = tween.baseFps || 12
         const totalFrames = tween.totalFrames || 8
-        const cyclesPerSec = speedPxPerSec / strideL
+        const cyclesPerSec = effectiveSpeedPxS / strideL
         const rate = clamp(cyclesPerSec / (baseFps / totalFrames), 0, 4.0)
         liveWalkSpeedRef.current = rate
         setWalkSpeedRate(rate)
@@ -6295,10 +6351,16 @@ export default function Mascot({
       kind: 'reaction_media',
     }).allowed
   )
-  const effectiveHeadphones = Boolean(
-    companion.capabilities?.headphones &&
-    (headphonesOverride !== null ? headphonesOverride : mediaListeningAllowed)
-  )
+  const effectiveHeadphones = shouldWearHeadphones({
+    hasCapability: Boolean(companion.capabilities?.headphones),
+    headphonesOverride,
+    mediaPlaying,
+    paused,
+    dragging,
+    falling,
+    isAsleep: displayPose === 'sleep',
+    pomodoroCelebrating,
+  })
 
   let stateClass = 'is-idle'
   if (moving) stateClass = 'is-walking'
@@ -6654,11 +6716,25 @@ export default function Mascot({
         clearTimeout(heelSitwagTimeoutRef.current)
         heelSitwagTimeoutRef.current = null
         cancelIdleAndOneShotRef.current?.()
+        const nowPerf = performance.now()
+        const inFlightAnim = walkTweenRef.current?.anim
+        let nextAnim = res.anim
+        if (
+          res.action === 'retarget' &&
+          inFlightAnim &&
+          nextAnim !== inFlightAnim &&
+          nowPerf - lastSpeedClassSwitchAtRef.current < SPEED_CLASS_HYSTERESIS_MS
+        ) {
+          nextAnim = inFlightAnim
+        } else if (res.action === 'retarget' && inFlightAnim && nextAnim !== inFlightAnim) {
+          lastSpeedClassSwitchAtRef.current = nowPerf
+        }
         performMovementRef.current({
-          anim: res.anim,
+          anim: nextAnim,
           distanceOrTarget: { targetX: res.targetX },
           forcedDir: res.flipped ? 'left' : 'right',
-          kind: 'roam',
+          kind: res.action === 'retarget' ? 'retarget' : 'roam',
+          startSpeedOverride: res.action === 'retarget' ? lastActiveWalkSpeedRef.current : null,
           onArrive: () => {
             if (followSmRef.current?.getState().phase === 'APPROACH') {
               runFollowStep(lastHeelCursorXRef.current ?? posRef.current.x, false)

@@ -598,3 +598,73 @@ test('Part 3 & Part 4: raw activity detection (key_raw/mouse_button/mouse_wheel/
   assert.equal(shouldStartWalkWithDrawnAnim({ expectedAnim: 'walk', currentDrawnAnim: 'walk' }), true)
   assert.equal(shouldStartWalkWithDrawnAnim({ expectedAnim: 'run', currentDrawnAnim: 'run' }), true)
 })
+
+test('Part 1, 3, 4: reminder keeps headphones, animation chain successors complete, and speed ramp/hysteresis smooth', async () => {
+  await withViteSsr(async (server) => {
+    // Part 1: reminder ACTIVE / treatment keeps headphones on when mediaPlaying=true, off when false
+    const { getCompanion, getAnimationSuccessor, ANIMATION_SUCCESSORS, shouldWearHeadphones } = await server.ssrLoadModule('/src/companions/index.js')
+    for (const id of ['cat', 'dog']) {
+      const cap = Boolean(getCompanion(id).capabilities?.headphones)
+      assert.equal(shouldWearHeadphones({ hasCapability: cap, mediaPlaying: true }), true)
+      assert.equal(shouldWearHeadphones({ hasCapability: cap, mediaPlaying: false }), false)
+    }
+
+    const { resolveAnimation } = await server.ssrLoadModule('/src/components/SpriteAnimator.jsx')
+    for (const [id, anim] of [['dog', 'stretch'], ['dog', 'talk'], ['cat', 'stretch'], ['cat', 'talk']]) {
+      const hp = resolveAnimation(anim, true, id)
+      assert.equal(hp.isHeadphones, true, `Expected ${id}:${anim} to use headphones when listening=true`)
+      const norm = resolveAnimation(anim, false, id)
+      assert.equal(norm.isHeadphones, false, `Expected ${id}:${anim} to use normal when listening=false`)
+    }
+
+    // Part 3: every animation in anims.json resolves in normal & listening mode, and every once anim has a successor
+    for (const id of ['cat', 'dog']) {
+      const c = getCompanion(id)
+      for (const [name, cfg] of Object.entries(c.animsManifest.animations)) {
+        const norm = resolveAnimation(name, false, id)
+        assert.ok(norm && norm.name, `Expected normal resolution for ${id}:${name}`)
+        const hp = resolveAnimation(name, true, id)
+        assert.ok(hp && hp.name, `Expected listening resolution for ${id}:${name}`)
+        if (cfg.mode === 'once') {
+          assert.ok(ANIMATION_SUCCESSORS[name], `Expected successor for once animation ${id}:${name}`)
+          const succ = getAnimationSuccessor(id, name)
+          assert.ok(succ && succ !== name, `Expected non-self successor for ${id}:${name}`)
+        }
+      }
+    }
+
+    // Part 4: speed ramp (130 <-> 85 over 500ms, midpoint switch at 105, hysteresis 1200ms)
+    const {
+      evaluateSpeedRampStep,
+      createSpeedRampController,
+      SPEED_RAMP_DURATION_MS,
+      SPEED_CLASS_HYSTERESIS_MS,
+    } = await server.ssrLoadModule('/src/dogBehavior.js')
+
+    assert.equal(SPEED_RAMP_DURATION_MS, 500)
+    assert.equal(SPEED_CLASS_HYSTERESIS_MS, 1200)
+
+    const r0 = evaluateSpeedRampStep({ startSpeed: 130, targetSpeed: 85, elapsedMs: 0 })
+    assert.equal(r0.speedPxPerSec, 130)
+    assert.equal(r0.anim, 'run')
+
+    const rMid = evaluateSpeedRampStep({ startSpeed: 130, targetSpeed: 85, elapsedMs: 300 })
+    assert.ok(rMid.speedPxPerSec < 105 && rMid.speedPxPerSec > 85)
+    assert.equal(rMid.anim, 'walk')
+
+    const rEnd = evaluateSpeedRampStep({ startSpeed: 130, targetSpeed: 85, elapsedMs: 500 })
+    assert.equal(rEnd.speedPxPerSec, 85)
+    assert.equal(rEnd.ramping, false)
+
+    // Hysteresis blocks rapid run -> walk -> run within 1200ms
+    const ctrl = createSpeedRampController({ initialSpeed: 130, initialAnim: 'run' })
+    ctrl.setTarget({ targetSpeed: 85, nowMs: 1000 })
+    const s1 = ctrl.step(1500)
+    assert.equal(s1.anim, 'walk')
+    ctrl.setTarget({ targetSpeed: 130, nowMs: 1600 })
+    const s2 = ctrl.step(2100) // only 600ms since switch at 1500
+    assert.equal(s2.anim, 'walk', 'hysteresis must hold walk for 1200ms')
+    const s3 = ctrl.step(2750) // >= 1200ms since switch
+    assert.equal(s3.anim, 'run')
+  })
+})
