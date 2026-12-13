@@ -124,7 +124,7 @@ const {
   resolveOverlayWindowPosition,
   computeBubblePosition,
 } = require('./displayGeometry')
-const { getCompanionMeta } = require('./companionsMeta')
+const { getCompanionMeta, INACTIVITY_SLEEP_AFTER_MS } = require('./companionsMeta')
 const { createPositionOwner } = require('./positionOwner')
 
 // Electron single-instance guard — prevent duplicate processes.
@@ -383,6 +383,7 @@ function noteUserActivity(reason) {
   }
   if (now - lastActivityPingSentAt >= 1000) {
     lastActivityPingSentAt = now
+    console.log(`[activity] reason=${reason}`)
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
       mainWindow.webContents.send('power:activity', { reason, timestamp: now })
     }
@@ -532,14 +533,19 @@ app.whenReady().then(async () => {
   settings = loadSettings()
   syncDeveloperMode(Boolean(settings?.developerMode))
 
-  typingDetector = new TypingDetector((channel, event) => {
-    noteUserActivity('typing_event')
-    // Optional chaining alone is insufficient: a closed BrowserWindow is still
-    // a non-null object whose webContents.send() throws "Object has been destroyed".
-    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
-      mainWindow.webContents.send(channel, event)
+  typingDetector = new TypingDetector(
+    (channel, event) => {
+      noteUserActivity('typing_event')
+      // Optional chaining alone is insufficient: a closed BrowserWindow is still
+      // a non-null object whose webContents.send() throws "Object has been destroyed".
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send(channel, event)
+      }
+    },
+    (rawReason) => {
+      noteUserActivity(rawReason)
     }
-  })
+  )
 
   createOverlayWindow()
 
@@ -2251,6 +2257,7 @@ function startHyprlandFullscreenMonitor() {
             console.log(`[park] ignoring own-window activewindow event (${event}: ${data || ''})`)
             continue
           }
+          noteUserActivity('hypr_activewindow')
           if (event === 'activewindow') {
             const { changed } = appFocusTracker.onHyprlandEvent(event, data)
             if (changed) {
@@ -2267,6 +2274,9 @@ function startHyprlandFullscreenMonitor() {
 
         if (event === 'fullscreen' || event === 'openwindow' || event === 'closewindow' || event === 'movewindow') {
           scheduleFullscreenReconcile(`event:${event}`)
+          if (event === 'openwindow' || event === 'closewindow') {
+            noteUserActivity('hypr_activewindow')
+          }
         }
 
         if (event === 'openwindow') {
@@ -2277,6 +2287,7 @@ function startHyprlandFullscreenMonitor() {
             if (!isParked && !isShuttingDown) reRaiseAndPinWindows('openwindow:700ms')
           }, 700)
         } else if (event === 'workspace' || event === 'workspacev2') {
+          noteUserActivity('hypr_workspace')
           scheduleFullscreenReconcile(`event:${event}`)
           if (!isParked && !isShuttingDown) {
             setTimeout(() => {
@@ -4954,10 +4965,9 @@ function registerIpcHandlers() {
 
         // Check idle timeout if pauseAnimationIdle is enabled
         if (settings?.pauseAnimationIdle) {
-          const idleTimeoutMs = settings?.developerMode ? 12000 : 120000
-          if (!isSystemIdleState && now - lastUserActivityTime >= idleTimeoutMs) {
+          if (!isSystemIdleState && now - lastUserActivityTime >= INACTIVITY_SLEEP_AFTER_MS) {
             isSystemIdleState = true
-            console.log(`[power] System idle (no activity for ${Math.round(idleTimeoutMs / 1000)}s; last activity was ${lastActivityReason}) - pausing animation`)
+            console.log(`[power] System idle (no activity for ${Math.round(INACTIVITY_SLEEP_AFTER_MS / 1000)}s; last activity was ${lastActivityReason}) - pausing animation`)
             if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
               mainWindow.webContents.send('power:idle', true, lastActivityReason)
             }
@@ -5598,10 +5608,9 @@ function registerPowerMonitor() {
       idlePollTimer = setInterval(async () => {
         const now = Date.now()
         if (settings?.pauseAnimationIdle) {
-          const idleTimeoutMs = settings?.developerMode ? 12000 : 120000
-          if (!isSystemIdleState && now - lastUserActivityTime >= idleTimeoutMs) {
+          if (!isSystemIdleState && now - lastUserActivityTime >= INACTIVITY_SLEEP_AFTER_MS) {
             isSystemIdleState = true
-            console.log(`[power] System idle (no activity for ${Math.round(idleTimeoutMs / 1000)}s; last activity was ${lastActivityReason}) - pausing animation`)
+            console.log(`[power] System idle (no activity for ${Math.round(INACTIVITY_SLEEP_AFTER_MS / 1000)}s; last activity was ${lastActivityReason}) - pausing animation`)
             if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
               mainWindow.webContents.send('power:idle', true, lastActivityReason)
             }

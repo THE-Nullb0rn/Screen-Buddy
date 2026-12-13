@@ -92,3 +92,12 @@ export function createWalkTweenController() {
     getActive,
   }
 }
+
+/**
+ * Guard against sliding: a walk/run tween may only start when the sprite
+ * animator has actually drawn the expected movement animation.
+ */
+export function shouldStartWalkWithDrawnAnim({ expectedAnim, currentDrawnAnim } = {}) {
+  if (!expectedAnim || !currentDrawnAnim) return false
+  return currentDrawnAnim === expectedAnim
+}

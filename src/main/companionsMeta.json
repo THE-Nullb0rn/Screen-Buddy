@@ -1,6 +1,7 @@
 {
   "COMPANION_IDS": ["cat", "dog"],
   "DEFAULT_COMPANION_ID": "cat",
+  "INACTIVITY_SLEEP_AFTER_MS": 60000,
   "COMPANIONS_META": {
     "cat": {
       "id": "cat",
@@ -99,7 +100,7 @@
         }
       },
       "capabilities": {
-        "headphones": false,
+        "headphones": true,
         "knockOff": false,
         "gift": false,
         "groom": false,

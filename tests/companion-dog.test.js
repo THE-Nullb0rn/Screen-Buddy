@@ -74,7 +74,6 @@ test('registry: every animation name used by the code resolves to an existing st
       'bark',
       'playbow',
       'headtilt',
-      'carry',
       'land',
       'hungry',
       'thirsty',
@@ -85,7 +84,7 @@ test('registry: every animation name used by the code resolves to an existing st
       const animDir = path.join(ROOT, 'src', 'renderer', 'src', 'assets', `${id}-sprite`, 'anims')
 
       for (const name of codeAnimNames) {
-        if (id === 'cat' && ['sitwag', 'bark', 'playbow', 'headtilt', 'carry', 'land', 'hungry', 'thirsty'].includes(name)) {
+        if (id === 'cat' && ['sitwag', 'bark', 'playbow', 'headtilt', 'land', 'hungry', 'thirsty'].includes(name)) {
           continue
         }
         const res = resolveCompanionAnim(id, name)
@@ -353,18 +352,20 @@ test('missing or broken strip falls back to an available animation instead of re
   })
 })
 
-test('drink alias loops on eat strip for dog without changing cat drink', async () => {
+test('drink resolves to real dog drink strip (4f loop) without changing cat drink', async () => {
   await withViteSsr(async (server) => {
     const { resolveCompanionAnim } = await server.ssrLoadModule('/src/companions/index.js')
     const { resolveAnimation } = await server.ssrLoadModule('/src/components/SpriteAnimator.jsx')
 
     const dogAlias = resolveCompanionAnim('dog', 'drink')
-    assert.equal(dogAlias.anim, 'eat')
+    assert.equal(dogAlias.anim, 'drink')
     assert.equal(dogAlias.mode, 'loop')
 
     const dogResolved = resolveAnimation('drink', false, 'dog')
     assert.equal(dogResolved.type, 'strip')
-    assert.equal(dogResolved.name, 'eat')
+    assert.equal(dogResolved.name, 'drink')
+    assert.equal(dogResolved.config?.frames, 4)
+    assert.equal(dogResolved.config?.fps, 4)
     assert.equal(dogResolved.config?.mode, 'loop')
 
     // Dog's eat strip itself remains mode=once
@@ -378,6 +379,45 @@ test('drink alias loops on eat strip for dog without changing cat drink', async 
   })
 })
 
+test('dog headphones strips and settings banner/sidebar art resolve properly', async () => {
+  await withViteSsr(async (server) => {
+    const { getCompanion, resolveSettingsImages } = await server.ssrLoadModule('/src/companions/index.js')
+    const { resolveAnimation, loadStripUrl } = await server.ssrLoadModule('/src/components/SpriteAnimator.jsx')
+
+    const dog = getCompanion('dog')
+    assert.equal(dog.capabilities.headphones, true)
+    const expectedHp = [
+      'idle', 'walk', 'run', 'sitwag', 'eat', 'drink', 'pet', 'typing', 'bark',
+      'headtilt', 'hungry', 'playbow', 'stretch', 'thirsty',
+    ]
+    for (const anim of expectedHp) {
+      assert.ok(dog.hpStripLoaders[anim], `Expected dog hpStripLoaders[${anim}]`)
+      const hpUrl = await loadStripUrl(anim, true, 'dog')
+      assert.ok(typeof hpUrl === 'string' && hpUrl.includes('headphones'), `Expected headphones URL for ${anim}`)
+      const hpRes = resolveAnimation(anim, true, 'dog')
+      assert.equal(hpRes.isHeadphones, true, `Expected ${anim} to resolve to headphones strip`)
+    }
+    // Normal stripLoaders must not include headphones/ collisions
+    assert.equal(Object.keys(dog.stripLoaders).length, Object.keys(dog.animsManifest.animations).length)
+
+    // talk resolves to bark with headphones; only sleep/wakeup/drag/fall/land fall back to normal strip
+    const hpTalk = resolveAnimation('talk', true, 'dog')
+    assert.equal(hpTalk.name, 'bark')
+    assert.equal(hpTalk.isHeadphones, true)
+
+    for (const fallbackAnim of ['sleep', 'wakeup', 'drag', 'fall', 'land']) {
+      const res = resolveAnimation(fallbackAnim, true, 'dog')
+      assert.equal(res.name, fallbackAnim)
+      assert.equal(res.isHeadphones, false, `Expected ${fallbackAnim} to fall back to normal strip`)
+    }
+
+    // Dog banner and sidebar images resolve to dog assets, not cat placeholders
+    const dogImgs = resolveSettingsImages('dog')
+    assert.ok(typeof dogImgs.bannerSrc === 'string' && dogImgs.bannerSrc.includes('dog-banner'))
+    assert.ok(typeof dogImgs.sidebarSrc === 'string' && dogImgs.sidebarSrc.includes('sidebar-dog'))
+  })
+})
+
 test('hold watchdog fires after 2500ms, cancels on new request, and skips exempt poses', async () => {
   await withViteSsr(async (server) => {
     const {
@@ -387,7 +427,7 @@ test('hold watchdog fires after 2500ms, cancels on new request, and skips exempt
     } = await server.ssrLoadModule('/src/components/SpriteAnimator.jsx')
 
     assert.equal(HOLD_MS, 2500)
-    for (const anim of ['sleep', 'drag', 'fall', 'carry']) {
+    for (const anim of ['sleep', 'drag', 'fall']) {
       assert.equal(HOLD_EXEMPT_ANIMS.has(anim), true, `Expected ${anim} in HOLD_EXEMPT_ANIMS`)
     }
 
@@ -431,7 +471,7 @@ test('hold watchdog fires after 2500ms, cancels on new request, and skips exempt
     assert.equal(fired.length, 1)
 
     // (d) Exempt animations (by name and by isExempt flag) are not interrupted and log once per hold
-    for (const exemptAnim of ['sleep', 'drag', 'fall', 'carry']) {
+    for (const exemptAnim of ['sleep', 'drag', 'fall']) {
       const r = wd.notifyOnceEnded({ companionId: 'dog', animName: exemptAnim, isExempt: false })
       assert.equal(r, 'exempt')
       assert.equal(timers.size, 0)
@@ -457,10 +497,10 @@ test('shared inactivity/sleep/wake parity for cat and dog + freeze-only-after-sl
       formatIdleLog,
     } = await server.ssrLoadModule('/src/dogBehavior.js')
 
-    // 1. Thresholds: 120s normal, 12s in developerMode (shared for both cat and dog)
-    assert.equal(INACTIVITY_SLEEP_AFTER_MS, 120000)
-    assert.equal(getInactivitySleepAfterMs(false), 120000)
-    assert.equal(getInactivitySleepAfterMs(true), 12000)
+    // 1. Thresholds: 60s shared across main & renderer (no developerMode /10 shortcut for sleep)
+    assert.equal(INACTIVITY_SLEEP_AFTER_MS, 60000)
+    assert.equal(getInactivitySleepAfterMs(false), 60000)
+    assert.equal(getInactivitySleepAfterMs(true), 60000)
     assert.equal(SLEEP_FREEZE_MIN_MS, 1500)
     assert.equal(getSleepFreezeDelayMs(800), 1500)
     assert.equal(getSleepFreezeDelayMs(3750), 3750)
@@ -468,21 +508,21 @@ test('shared inactivity/sleep/wake parity for cat and dog + freeze-only-after-sl
     // 2. Parity: identical inputs produce identical sleep/wake results for cat and dog
     for (const id of ['cat', 'dog']) {
       assert.equal(
-        evaluateInactivitySleep({ companionId: id, idleForMs: 3000, developerMode: true, pose: 'idle' }).shouldSleep,
+        evaluateInactivitySleep({ companionId: id, idleForMs: 12000, developerMode: true, pose: 'idle' }).shouldSleep,
         false
       )
       assert.equal(
-        evaluateInactivitySleep({ companionId: id, idleForMs: 12000, developerMode: true, pose: 'idle' }).shouldSleep,
+        evaluateInactivitySleep({ companionId: id, idleForMs: 60000, developerMode: true, pose: 'idle' }).shouldSleep,
         true
       )
       assert.equal(
-        evaluateInactivitySleep({ companionId: id, idleForMs: 120000, developerMode: false, pose: 'idle' }).shouldSleep,
+        evaluateInactivitySleep({ companionId: id, idleForMs: 60000, developerMode: false, pose: 'idle' }).shouldSleep,
         true
       )
       // Blockers prevent sleep
       for (const blocker of ['isCareActive', 'isReminder', 'dragging', 'falling', 'mediaPlaying', 'chatOpen', 'paused', 'animTestActive', 'isMoving']) {
         assert.equal(
-          evaluateInactivitySleep({ companionId: id, idleForMs: 120000, pose: 'idle', [blocker]: true }).shouldSleep,
+          evaluateInactivitySleep({ companionId: id, idleForMs: 60000, pose: 'idle', [blocker]: true }).shouldSleep,
           false,
           `Expected ${blocker} to block sleep for ${id}`
         )
@@ -525,4 +565,36 @@ test('shared inactivity/sleep/wake parity for cat and dog + freeze-only-after-sl
     assert.ok(!mascotSrc.includes('evaluateDogInactivitySleep'))
     assert.ok(!mascotSrc.includes('evaluateCatIdlePauseSleep'))
   })
+})
+
+test('Part 3 & Part 4: raw activity detection (key_raw/mouse_button/mouse_wheel/hypr), typing separation, and no-slide walk guard', async () => {
+  const { classifyRawInputEvent, parseInputEventPacket } = require('../src/main/typing/DevInputProvider.js')
+
+  // (a) Raw key press with ctrl+alt held classifies as key_raw (never typing)
+  const buf = Buffer.alloc(24)
+  buf.writeUInt16LE(1, 16) // EV_KEY
+  buf.writeUInt16LE(19, 18) // KEY_R (e.g. Ctrl+Alt+R)
+  buf.writeInt32LE(1, 20) // KEY_DOWN
+  const pkt = parseInputEventPacket(buf)
+  assert.deepEqual(pkt, { type: 1, code: 19, value: 1 })
+  assert.equal(classifyRawInputEvent(pkt.type, pkt.code, pkt.value), 'key_raw')
+  assert.equal(classifyRawInputEvent(1, 19, 0), null) // KEY_UP ignored
+
+  // (b) Mouse button & wheel reset inactivity clock without typing
+  assert.equal(classifyRawInputEvent(1, 272, 1), 'mouse_button') // BTN_LEFT
+  assert.equal(classifyRawInputEvent(1, 273, 1), 'mouse_button') // BTN_RIGHT
+  assert.equal(classifyRawInputEvent(2, 8, -1), 'mouse_wheel') // REL_WHEEL
+
+  // (c) main.js wires Hyprland workspace & activewindow events + TypingDetector raw callback
+  const mainSrc = fs.readFileSync(path.join(ROOT, 'src/main/main.js'), 'utf-8')
+  assert.ok(mainSrc.includes("noteUserActivity('hypr_workspace')"))
+  assert.ok(mainSrc.includes("noteUserActivity('hypr_activewindow')"))
+  assert.ok(mainSrc.includes('[activity] reason='))
+
+  // (d) Part 4: no-slide guard refuses to start walk tween when drawn anim is still idle, allows once walk is drawn
+  const { shouldStartWalkWithDrawnAnim } = await import('../src/renderer/src/walkTweenState.js')
+  assert.equal(shouldStartWalkWithDrawnAnim({ expectedAnim: 'walk', currentDrawnAnim: 'idle' }), false)
+  assert.equal(shouldStartWalkWithDrawnAnim({ expectedAnim: 'walk', currentDrawnAnim: 'sitwag' }), false)
+  assert.equal(shouldStartWalkWithDrawnAnim({ expectedAnim: 'walk', currentDrawnAnim: 'walk' }), true)
+  assert.equal(shouldStartWalkWithDrawnAnim({ expectedAnim: 'run', currentDrawnAnim: 'run' }), true)
 })

@@ -3,6 +3,7 @@ import meta from './companionsMeta.json'
 export const COMPANION_IDS = meta.COMPANION_IDS
 export const DEFAULT_COMPANION_ID = meta.DEFAULT_COMPANION_ID
 export const COMPANIONS_META = meta.COMPANIONS_META
+export { INACTIVITY_SLEEP_AFTER_MS } from './inactivityConfig.js'
 
 export function normalizeCompanionId(id) {
   return COMPANION_IDS.includes(id) ? id : DEFAULT_COMPANION_ID

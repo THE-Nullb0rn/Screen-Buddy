@@ -57,6 +57,7 @@ export const IDLE_LIFE_INTERVAL_MIN_MS = 10000
 export const IDLE_LIFE_INTERVAL_MAX_MS = 25000
 export const IDLE_LIFE_SIT_CHANCE = 0.25
 
+import { shouldStartWalkWithDrawnAnim } from '../walkTweenState.js'
 import {
   WALK_SPEED_MIN_PX_S,
   WALK_SPEED_MAX_PX_S,
@@ -1423,7 +1424,7 @@ export default function Mascot({
     }
   }, [])
 
-  const waitForAnimShown = useCallback((expectedAnim, onShownReady) => {
+  const waitForAnimShown = useCallback((expectedAnim, onShownReady, { onTimeout = null, timeoutMs = 600 } = {}) => {
     let fired = false
     let fallbackTimer = null
 
@@ -1442,7 +1443,16 @@ export default function Mascot({
     }
 
     shownListenersRef.current.add(listener)
-    fallbackTimer = setTimeout(done, 400)
+    fallbackTimer = setTimeout(() => {
+      if (fired) return
+      if (onTimeout) {
+        fired = true
+        shownListenersRef.current.delete(listener)
+        onTimeout()
+      } else {
+        done()
+      }
+    }, timeoutMs)
     return () => {
       if (fallbackTimer) clearTimeout(fallbackTimer)
       shownListenersRef.current.delete(listener)
@@ -2038,13 +2048,41 @@ export default function Mascot({
       }
     }
 
-    if (currentDrawnAnimRef.current === anim) {
+    const waitStartNow = performance.now()
+    const abortAnimNotShown = () => {
+      if (moveEnded || activeMoveHandleRef.current?.id !== moveId) return
+      console.warn('[walk] ABORT reason=anim_not_shown')
+      cancelThisMove()
+      if (activeMoveHandleRef.current?.id === moveId) {
+        activeMoveHandleRef.current = null
+      }
+      liveWalkSpeedRef.current = 1
+      setWalkSpeedRate(1)
+      poseRef.current = 'idle'
+      setPose('idle')
+      onAbort?.('anim_not_shown')
+    }
+
+    if (shouldStartWalkWithDrawnAnim({ expectedAnim: anim, currentDrawnAnim: currentDrawnAnimRef.current })) {
+      console.log(`[walk] anim_shown=${anim} after_ms=0`)
       startMoving()
     } else {
-      cancelWaitShown = waitForAnimShownRef.current?.(anim, () => {
-        cancelWaitShown = null
-        startMoving()
-      })
+      cancelWaitShown = waitForAnimShownRef.current?.(
+        anim,
+        () => {
+          cancelWaitShown = null
+          if (!shouldStartWalkWithDrawnAnim({ expectedAnim: anim, currentDrawnAnim: currentDrawnAnimRef.current })) {
+            abortAnimNotShown()
+            return
+          }
+          console.log(`[walk] anim_shown=${anim} after_ms=${Math.round(performance.now() - waitStartNow)}`)
+          startMoving()
+        },
+        {
+          onTimeout: abortAnimNotShown,
+          timeoutMs: 600,
+        }
+      )
       if (cancelWaitShown && token) {
         chainTimeoutsRef.current.push(cancelWaitShown)
       }
@@ -6793,7 +6831,7 @@ export default function Mascot({
         left: 0,
         top: 0,
         bottom: 'auto',
-        transform: `translate3d(${(Number.isFinite(targetX) ? targetX : posRef.current.x) - (Number.isFinite(dragOriginRef.current.x) ? dragOriginRef.current.x : 0)}px, ${(Number.isFinite(targetY) ? targetY : posRef.current.y) - (Number.isFinite(dragOriginRef.current.y) ? dragOriginRef.current.y : 0)}px, 0) translate(-50%, calc(-100% + ${SPRITE_HEIGHT / 2}px))`,
+        transform: `translate3d(${Math.round((Number.isFinite(targetX) ? targetX : posRef.current.x) - (Number.isFinite(dragOriginRef.current.x) ? dragOriginRef.current.x : 0))}px, ${Math.round((Number.isFinite(targetY) ? targetY : posRef.current.y) - (Number.isFinite(dragOriginRef.current.y) ? dragOriginRef.current.y : 0))}px, 0) translate(-50%, calc(-100% + ${SPRITE_HEIGHT / 2}px))`,
         transition: 'none',
       } : {
         // Normal mode: cat is centered in the 160x128 window via Mascot.css.

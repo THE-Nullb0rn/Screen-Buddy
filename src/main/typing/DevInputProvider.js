@@ -5,6 +5,28 @@ const path = require('path')
 const os = require('os')
 const TypingProvider = require('./TypingProvider')
 
+function parseInputEventPacket(buf) {
+  if (!buf || buf.length < 24) return null
+  return {
+    type: buf.readUInt16LE(16),
+    code: buf.readUInt16LE(18),
+    value: buf.readInt32LE(20),
+  }
+}
+
+function classifyRawInputEvent(type, code, value) {
+  if (type === 1 && value === 1) {
+    // EV_KEY press: BTN_MOUSE range (0x110..0x117 = 272..279) -> mouse_button, any other key -> key_raw
+    if (code >= 272 && code <= 279) return 'mouse_button'
+    return 'key_raw'
+  }
+  if (type === 2 && value !== 0) {
+    // EV_REL: REL_HWHEEL=6, REL_WHEEL=8, REL_WHEEL_HI_RES=11, REL_HWHEEL_HI_RES=12
+    if (code === 6 || code === 8 || code === 11 || code === 12) return 'mouse_wheel'
+  }
+  return null
+}
+
 class DevInputProvider extends TypingProvider {
   constructor() {
     super()
@@ -47,7 +69,7 @@ class DevInputProvider extends TypingProvider {
     }
   }
 
-  async start(onActivity) {
+  async start(onActivity, onRawActivity = null) {
     if (!(await this.hasPermission())) {
       throw new Error('Permission denied for /dev/input')
     }
@@ -73,29 +95,33 @@ class DevInputProvider extends TypingProvider {
         console.warn('[DevInputProvider] Failed to read initial numlock state:', err.message)
       }
 
-      // 2. Scan devices
+      // 2. Scan devices (keyboard devices for typing + raw keys; mouse devices for buttons/wheel)
       const devices = fs.readFileSync('/proc/bus/input/devices', 'utf-8')
       const blocks = devices.split('\n\n')
       
-      const kbdEvents = []
+      const deviceMap = new Map() // devicePath -> { isKbd, isMouse }
       for (const block of blocks) {
-        // Look for keyboard handler
-        if (block.includes('Handlers=') && block.includes('kbd') && block.includes('event')) {
-          const match = block.match(/event(\d+)/)
-          if (match) {
-            kbdEvents.push(`/dev/input/event${match[1]}`)
-          }
-        }
+        if (!block.includes('Handlers=') || !block.includes('event')) continue
+        const match = block.match(/event(\d+)/)
+        if (!match) continue
+        const devPath = `/dev/input/event${match[1]}`
+        const isKbd = block.includes('kbd')
+        const isMouse = block.includes('mouse')
+        if (!isKbd && !(onRawActivity && isMouse)) continue
+        const existing = deviceMap.get(devPath) || { isKbd: false, isMouse: false }
+        deviceMap.set(devPath, { isKbd: existing.isKbd || isKbd, isMouse: existing.isMouse || isMouse })
       }
 
-      if (kbdEvents.length === 0) {
-        console.warn('[DevInputProvider] No keyboard event devices found.')
+      if (deviceMap.size === 0) {
+        console.warn('[DevInputProvider] No input event devices found.')
         return
       }
 
-      console.log('[DevInputProvider] Selected keyboard devices:', kbdEvents)
+      const kbdEvents = [...deviceMap.entries()].filter(([, v]) => v.isKbd).map(([k]) => k)
+      const mouseEvents = [...deviceMap.entries()].filter(([, v]) => v.isMouse).map(([k]) => k)
+      console.log('[DevInputProvider] Selected keyboard devices:', kbdEvents, 'mouse devices:', mouseEvents)
 
-      for (const devicePath of kbdEvents) {
+      for (const [devicePath, { isKbd }] of deviceMap.entries()) {
         try {
           // BUG FIX: Do NOT use fs.createReadStream on character devices!
           // Node's fs streams use the libuv thread pool (default size 4).
@@ -135,9 +161,19 @@ class DevInputProvider extends TypingProvider {
               const eventBuf = leftover.subarray(0, 24)
               leftover = leftover.subarray(24)
               
-              const type = eventBuf.readUInt16LE(16)
-              const code = eventBuf.readUInt16LE(18)
-              const value = eventBuf.readInt32LE(20)
+              const parsed = parseInputEventPacket(eventBuf)
+              if (!parsed) continue
+              const { type, code, value } = parsed
+
+              // Separate raw activity path (never feeds typing animation)
+              if (onRawActivity) {
+                const rawReason = classifyRawInputEvent(type, code, value)
+                if (rawReason) {
+                  onRawActivity(rawReason)
+                }
+              }
+
+              if (!isKbd || !onActivity) continue
               
               if (type === 17 && code === 0) {
                 // EV_LED (17), LED_NUML (0)
@@ -212,3 +248,5 @@ class DevInputProvider extends TypingProvider {
 }
 
 module.exports = DevInputProvider
+module.exports.parseInputEventPacket = parseInputEventPacket
+module.exports.classifyRawInputEvent = classifyRawInputEvent

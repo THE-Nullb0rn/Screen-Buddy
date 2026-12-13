@@ -206,16 +206,14 @@ export async function loadStripWithFallback(
 
 let spriteSelfCheckStarted = false
 export async function runSpriteSelfCheck() {
-  const results = []
-  for (const companion of COMPANION_LIST) {
-    const anims = companion.animsManifest?.animations || {}
+  const checkSet = async (companion, anims, useHeadphones) => {
     const defaultCellWidth = companion.animsManifest?.cellWidth || 0
     let ok = 0
     const missing = []
     const badWidth = []
 
     for (const [name, cfg] of Object.entries(anims)) {
-      const url = await loadStripUrl(name, false, companion.id)
+      const url = await loadStripUrl(name, useHeadphones, companion.id)
       if (!url) {
         missing.push(name)
         continue
@@ -233,10 +231,27 @@ export async function runSpriteSelfCheck() {
       ok += 1
     }
 
+    return { ok, missing, badWidth }
+  }
+
+  const results = []
+  for (const companion of COMPANION_LIST) {
+    const anims = companion.animsManifest?.animations || {}
+    const normalRes = await checkSet(companion, anims, false)
     console.log(
-      `[sprite-check] companion=${companion.id} ok=${ok} missing=[${missing.join(',')}] badWidth=[${badWidth.join(',')}]`
+      `[sprite-check] companion=${companion.id} ok=${normalRes.ok} missing=[${normalRes.missing.join(',')}] badWidth=[${normalRes.badWidth.join(',')}]`
     )
-    results.push({ companionId: companion.id, ok, missing, badWidth })
+
+    const hpAnims = companion.animsManifest?.headphones || {}
+    let hpRes = null
+    if (Object.keys(hpAnims).length > 0) {
+      hpRes = await checkSet(companion, hpAnims, true)
+      console.log(
+        `[sprite-check] companion=${companion.id} headphones ok=${hpRes.ok} missing=[${hpRes.missing.join(',')}] badWidth=[${hpRes.badWidth.join(',')}]`
+      )
+    }
+
+    results.push({ companionId: companion.id, ...normalRes, headphones: hpRes })
   }
   return results
 }
@@ -372,7 +387,7 @@ export function getAssetKey(resolved, customSheet = null) {
 }
 
 export const HOLD_MS = 2500
-export const HOLD_EXEMPT_ANIMS = new Set(['sleep', 'drag', 'fall', 'carry'])
+export const HOLD_EXEMPT_ANIMS = new Set(['sleep', 'drag', 'fall'])
 
 export function createHoldWatchdog({
   holdMs = HOLD_MS,

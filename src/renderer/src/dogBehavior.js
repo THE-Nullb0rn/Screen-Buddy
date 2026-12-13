@@ -1,3 +1,5 @@
+import { INACTIVITY_SLEEP_AFTER_MS } from '../../main/inactivityConfig.js'
+
 /**
  * Pure decision helpers and state machines for Shih Tzu (dog) companion behaviors:
  * - Speed constants tuned to dog-sprite/anims/anims.json (55-60 px/cycle)
@@ -435,11 +437,11 @@ export function evaluateDogReactionCooldown({
   return nowMs - lastReactionAt >= cooldownMs
 }
 
-export const INACTIVITY_SLEEP_AFTER_MS = 2 * 60 * 1000 // 2 minutes for both companions
+export { INACTIVITY_SLEEP_AFTER_MS }
 export const SLEEP_FREEZE_MIN_MS = 1500
 
-export function getInactivitySleepAfterMs(developerMode = false) {
-  return developerMode ? Math.round(INACTIVITY_SLEEP_AFTER_MS / 10) : INACTIVITY_SLEEP_AFTER_MS
+export function getInactivitySleepAfterMs() {
+  return INACTIVITY_SLEEP_AFTER_MS
 }
 
 export function getSleepFreezeDelayMs(cycleMs = 0) {
@@ -472,7 +474,6 @@ export function computeEffectiveIdlePaused({
 
 export function evaluateInactivitySleep({
   idleForMs = 0,
-  developerMode = false,
   rawIdlePaused = false,
   pose = 'idle',
   isWakingUp = false,
@@ -489,7 +490,7 @@ export function evaluateInactivitySleep({
   thirstActive = false,
   pomodoroCelebrating = false,
 } = {}) {
-  const sleepAfterMs = getInactivitySleepAfterMs(developerMode)
+  const sleepAfterMs = getInactivitySleepAfterMs()
   if (
     pose === 'sleep' ||
     isWakingUp ||
@@ -521,9 +522,18 @@ export function evaluateInactivitySleep({
 export function normalizeActivityReason(rawReason = '') {
   if (rawReason === 'typing' || rawReason === 'typing_event') return 'typing'
   if (rawReason === 'mouse' || rawReason === 'cursor_moved') return 'mouse'
-  if (rawReason === 'drag') return 'drag'
-  if (rawReason === 'media') return 'media'
-  if (rawReason === 'timeout') return 'timeout'
+  if (
+    rawReason === 'key_raw' ||
+    rawReason === 'mouse_button' ||
+    rawReason === 'mouse_wheel' ||
+    rawReason === 'hypr_activewindow' ||
+    rawReason === 'hypr_workspace' ||
+    rawReason === 'drag' ||
+    rawReason === 'media' ||
+    rawReason === 'timeout'
+  ) {
+    return rawReason
+  }
   return 'click'
 }
 

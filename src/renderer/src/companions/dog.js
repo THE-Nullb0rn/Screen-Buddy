@@ -9,6 +9,14 @@ for (const [path, loader] of Object.entries(stripModules)) {
   stripLoaders[name] = loader
 }
 
+const hpStripModules = import.meta.glob('../assets/dog-sprite/anims/headphones/*.png', { query: '?url', import: 'default' })
+
+const hpStripLoaders = {}
+for (const [path, loader] of Object.entries(hpStripModules)) {
+  const name = path.split('/').pop().replace(/\.png$/, '')
+  hpStripLoaders[name] = loader
+}
+
 export const DOG_ANIM_ALIASES = {
   idle: { anim: 'idle' },
   walk: { anim: 'walk' },
@@ -16,7 +24,7 @@ export const DOG_ANIM_ALIASES = {
   stalk: { anim: 'walk' },
   sleep: { anim: 'sleep' },
   eat: { anim: 'eat' },
-  drink: { anim: 'eat', mode: 'loop' }, // TODO: add separate drink strip when available
+  drink: { anim: 'drink', mode: 'loop' },
   fall: { anim: 'fall' },
   drag: { anim: 'drag' },
   pet: { anim: 'pet' },
@@ -53,7 +61,6 @@ export const DOG_ANIM_ALIASES = {
   gift: { anim: 'idle' },
   knockoff: { anim: 'idle' },
   siderest: { anim: 'idle' },
-  carry: { anim: 'carry' },
   land: { anim: 'land' },
 }
 
@@ -65,7 +72,7 @@ export default {
   defaultManifest: null,
   defaultSheetSrc: null,
   stripLoaders,
-  hpStripLoaders: {},
+  hpStripLoaders,
   animAliases: DOG_ANIM_ALIASES,
   bannerFile: 'dog-banner.webp',
   sidebarFile: 'sidebar-dog.webp',

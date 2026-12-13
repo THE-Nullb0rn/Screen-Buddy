@@ -56,6 +56,15 @@
       "cellWidth": 210,
       "cellHeight": 300
     },
+    "drink": {
+      "name": "drink",
+      "frames": 4,
+      "fps": 4,
+      "mode": "loop",
+      "anchor": "ground",
+      "cellWidth": 210,
+      "cellHeight": 300
+    },
     "drag": {
       "name": "drag",
       "frames": 5,
@@ -106,15 +115,6 @@
       "frames": 3,
       "fps": 3,
       "mode": "once",
-      "anchor": "ground",
-      "cellWidth": 210,
-      "cellHeight": 300
-    },
-    "carry": {
-      "name": "carry",
-      "frames": 6,
-      "fps": 9,
-      "mode": "loop",
       "anchor": "ground",
       "cellWidth": 210,
       "cellHeight": 300
@@ -174,5 +174,132 @@
       "cellHeight": 300
     }
   },
-  "headphones": {}
+  "headphones": {
+    "idle": {
+      "name": "idle",
+      "frames": 16,
+      "fps": 4,
+      "mode": "loop",
+      "anchor": "ground",
+      "cellWidth": 210,
+      "cellHeight": 300
+    },
+    "walk": {
+      "name": "walk",
+      "frames": 6,
+      "fps": 9,
+      "mode": "loop",
+      "anchor": "ground",
+      "cellWidth": 210,
+      "cellHeight": 300
+    },
+    "run": {
+      "name": "run",
+      "frames": 6,
+      "fps": 13,
+      "mode": "loop",
+      "anchor": "ground",
+      "cellWidth": 210,
+      "cellHeight": 300
+    },
+    "sitwag": {
+      "name": "sitwag",
+      "frames": 4,
+      "fps": 6,
+      "mode": "loop",
+      "anchor": "ground",
+      "cellWidth": 210,
+      "cellHeight": 300
+    },
+    "eat": {
+      "name": "eat",
+      "frames": 6,
+      "fps": 4,
+      "mode": "once",
+      "anchor": "ground",
+      "cellWidth": 210,
+      "cellHeight": 300
+    },
+    "drink": {
+      "name": "drink",
+      "frames": 4,
+      "fps": 4,
+      "mode": "loop",
+      "anchor": "ground",
+      "cellWidth": 210,
+      "cellHeight": 300
+    },
+    "pet": {
+      "name": "pet",
+      "frames": 4,
+      "fps": 6,
+      "mode": "loop",
+      "anchor": "ground",
+      "cellWidth": 210,
+      "cellHeight": 300
+    },
+    "typing": {
+      "name": "typing",
+      "frames": 4,
+      "fps": 7,
+      "mode": "loop",
+      "anchor": "ground",
+      "cellWidth": 210,
+      "cellHeight": 300
+    },
+    "bark": {
+      "name": "bark",
+      "frames": 4,
+      "fps": 6,
+      "mode": "loop",
+      "anchor": "ground",
+      "cellWidth": 210,
+      "cellHeight": 300
+    },
+    "headtilt": {
+      "name": "headtilt",
+      "frames": 3,
+      "fps": 3,
+      "mode": "once",
+      "anchor": "ground",
+      "cellWidth": 210,
+      "cellHeight": 300
+    },
+    "hungry": {
+      "name": "hungry",
+      "frames": 4,
+      "fps": 4,
+      "mode": "loop",
+      "anchor": "ground",
+      "cellWidth": 210,
+      "cellHeight": 300
+    },
+    "playbow": {
+      "name": "playbow",
+      "frames": 3,
+      "fps": 4,
+      "mode": "once",
+      "anchor": "ground",
+      "cellWidth": 210,
+      "cellHeight": 300
+    },
+    "stretch": {
+      "name": "stretch",
+      "frames": 4,
+      "fps": 4,
+      "mode": "once",
+      "anchor": "ground",
+      "cellWidth": 210,
+      "cellHeight": 300
+    },
+    "thirsty": {
+      "name": "thirsty",
+      "frames": 4,
+      "fps": 4,
+      "mode": "loop",
+      "anchor": "ground",
+      "cellWidth": 210,
+      "cellHeight": 300
+    }
+  }
 }
