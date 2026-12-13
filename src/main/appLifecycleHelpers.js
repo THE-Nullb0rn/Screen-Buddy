@@ -231,6 +231,8 @@ function createDropFallQueueManager() {
   let lastUserDragDrop = null
   let pendingMove = null
   let moveInFlight = false
+  let latestSeq = 0
+  let inFlightSeq = 0
 
   return {
     recordUserDrop(catX, catY, nowMs = Date.now()) {
@@ -242,6 +244,7 @@ function createDropFallQueueManager() {
       isDropFallActive = false
       lastUserDragDrop = null
       pendingMove = null
+      latestSeq++
     },
     setDropFallState(active, { abort = false } = {}) {
       isDropFallActive = Boolean(active)
@@ -249,6 +252,7 @@ function createDropFallQueueManager() {
       if (abort) {
         pendingMove = null
         lastUserDragDrop = null
+        latestSeq++
         return
       }
       if (!pendingMove?.dropFallApproved && !moveInFlight) {
@@ -257,12 +261,23 @@ function createDropFallQueueManager() {
     },
     clearPending() {
       pendingMove = null
+      latestSeq++
       if (!isDropFallActive && !moveInFlight) {
         lastUserDragDrop = null
       }
     },
     clearPendingOnly() {
       pendingMove = null
+      latestSeq++
+    },
+    isSeqStale(seq) {
+      return Number.isFinite(seq) && seq < latestSeq
+    },
+    getLatestSeq() {
+      return latestSeq
+    },
+    getInFlightSeq() {
+      return inFlightSeq
     },
     acceptIncomingMove({ isParked = false, hidden = false, isStayPut = false, moveX, moveY, nowMs = Date.now() }) {
       const gate = evaluateStayPutMoveGate({
@@ -287,8 +302,14 @@ function createDropFallQueueManager() {
       }
       return { allowed: true, reason: gate.reason, dropFallApproved: gate.reason === 'drop_fall' }
     },
-    enqueueMove(x, y, dropFallApproved = false) {
-      pendingMove = { x, y, dropFallApproved: Boolean(dropFallApproved) }
+    enqueueMove(x, y, dropFallApproved = false, seq = null) {
+      const nextSeq = Number.isFinite(seq) ? seq : (latestSeq + 1)
+      if (nextSeq < latestSeq) {
+        return { accepted: false, seq: latestSeq }
+      }
+      latestSeq = nextSeq
+      pendingMove = { x, y, dropFallApproved: Boolean(dropFallApproved), seq: nextSeq }
+      return { accepted: true, seq: nextSeq }
     },
     beginFlush({
       isShuttingDown = false,
@@ -331,7 +352,11 @@ function createDropFallQueueManager() {
       }
       const next = pendingMove
       pendingMove = null
+      if (Number.isFinite(next.seq) && next.seq < latestSeq) {
+        return { action: 'noop' }
+      }
       moveInFlight = true
+      inFlightSeq = next.seq
       return { action: 'flush', x: next.x, y: next.y, dropFallApproved: next.dropFallApproved }
     },
     endFlush() {

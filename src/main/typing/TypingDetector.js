@@ -5,8 +5,9 @@ const DevInputProvider = require('./DevInputProvider')
 const SimulationProvider = require('./SimulationProvider')
 
 class TypingDetector {
-  constructor(ipcSender) {
+  constructor(ipcSender, rawActivityHandler = null) {
     this.ipcSender = ipcSender
+    this.rawActivityHandler = rawActivityHandler
     this.providers = [
       new EisProvider(),
       new DevInputProvider(),
@@ -171,9 +172,15 @@ class TypingDetector {
       }
     }
 
+    const handleRawActivity = (reason) => {
+      if (this.rawActivityHandler) {
+        this.rawActivityHandler(reason)
+      }
+    }
+
     try {
       console.log(`[TypingDetector] Starting with provider: ${this.activeProvider.name}`)
-      await this.activeProvider.start(handleActivity)
+      await this.activeProvider.start(handleActivity, handleRawActivity)
     } catch (err) {
       if (this.activeProvider?.id === 'uiohook') {
         this._uiohookFailed = true
@@ -214,6 +221,10 @@ class TypingDetector {
    * late-arriving events from the provider thread are silently dropped rather
    * than thrown as "Object has been destroyed" errors.
    */
+  isUsingDevInput() {
+    return this.activeProvider?.id === 'dev-input'
+  }
+
   async stop() {
     this.ipcSender = null  // Drop sender first — prevents any in-flight callback from sending
     this.isEnabled = false

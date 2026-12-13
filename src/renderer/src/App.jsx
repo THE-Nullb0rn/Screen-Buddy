@@ -13,6 +13,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react'
 import Mascot, { NORMAL_CAT_CX, NORMAL_CAT_CY } from './components/Mascot'
+import { getCompanion } from './companions/index.js'
 import { useNeeds } from './hooks/useHunger'
 import { useReminders, REMINDER_STATE } from './hooks/useReminders'
 import { playSound, stopActiveSounds } from './soundManager'
@@ -40,10 +41,18 @@ function formatTime(sec) {
 }
 
 const REMARKS = {
-  launch: ["Meow! I'm here."],
-  idle: ["Mrow.", "*stretches*", "Nice day for a nap.", "Keep going, you're doing great."],
-  lowBattery: ["I'm getting sleepy... plug me in?"],
-  pounce: ["Gotcha!"],
+  cat: {
+    launch: ["Meow! I'm here."],
+    idle: ["Mrow.", "*stretches*", "Nice day for a nap.", "Keep going, you're doing great."],
+    lowBattery: ["I'm getting sleepy... plug me in?"],
+    pounce: ["Gotcha!"],
+  },
+  dog: {
+    launch: ["Woof! I'm here."],
+    idle: ["Woof!", "*wags tail*", "Nice day for a walk.", "Keep going, you're doing great."],
+    lowBattery: ["I'm getting sleepy... plug me in?"],
+    pounce: ["Play time!"],
+  },
 }
 
 // ─── Component ───────────────────────────────────────────────────────────────
@@ -381,8 +390,9 @@ export default function App() {
     }
 
     let text = ''
-    if (REMARKS[typeOrText]) {
-      const list = REMARKS[typeOrText]
+    const companionRemarks = REMARKS[getCompanion(settingsRef.current?.companion).id] || REMARKS.cat
+    if (companionRemarks[typeOrText]) {
+      const list = companionRemarks[typeOrText]
       text = list[Math.floor(Math.random() * list.length)]
     } else if (typeof typeOrText === 'string') {
       text = typeOrText

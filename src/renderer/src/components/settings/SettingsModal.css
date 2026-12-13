@@ -899,6 +899,7 @@
 /* ── Cat Style Card ── */
 .sb-char-selector {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
 }
 
@@ -909,10 +910,21 @@
   padding: 10px 14px;
   border-radius: 10px;
   background-color: var(--input-bg);
-  border: 1px solid var(--accent);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
   color: var(--text);
   cursor: pointer;
-  flex: 1;
+  flex: 1 1 180px;
+  text-align: left;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.sb-char-card:hover {
+  border-color: var(--accent);
+}
+
+.sb-char-card--selected {
+  border-color: var(--accent);
+  background-color: var(--accent-soft);
 }
 
 .sb-row--soon .sb-char-card {

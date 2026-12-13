@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { Card, MasonryGrid, Row, Toggle, NumberInput, Select, Button } from '../ui'
+import { useCompanion } from '../../../companions/index.js'
 import {
   Clock,
   Droplet,
@@ -102,6 +103,7 @@ const AUTO_SNOOZE_OPTIONS = [
 ]
 
 export default function RemindersTab({ settings, saveSettingsPatch }) {
+  const companion = useCompanion(settings.companion)
   const intervalMinutes = settings.intervalMinutes ?? 20
   const [intervalInput, setIntervalInput] = useState(String(intervalMinutes))
 
@@ -391,13 +393,13 @@ export default function RemindersTab({ settings, saveSettingsPatch }) {
 
         <Row
           icon={Sparkles}
-          label="Show cat animation"
+          label={companion.sp('Show cat animation')}
           hint="Show special animation when reminding"
         >
           <Toggle
             checked={settings.reminderCatAnimation !== false}
             onChange={(e) => saveSettingsPatch({ reminderCatAnimation: e.target.checked })}
-            ariaLabel="Show cat animation"
+            ariaLabel={companion.sp('Show cat animation')}
           />
         </Row>
       </Card>

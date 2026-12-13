@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react'
 import { Card, MasonryGrid, Row, Button } from '../ui'
 import UpdatePanel from '../UpdatePanel'
+import { useCompanion } from '../../../companions/index.js'
 import {
   Cat,
+  Dog,
   RefreshCw,
   ExternalLink,
   Info,
@@ -21,6 +23,8 @@ export default function AboutTab({
   onDownloadUpdate,
   onInstallUpdate,
 }) {
+  const companion = useCompanion(settings?.companion)
+  const CompanionIcon = companion.id === 'dog' ? Dog : Cat
   const [appInfo, setAppInfo] = useState(initialAppInfo)
 
   useEffect(() => {
@@ -49,7 +53,7 @@ export default function AboutTab({
       <Card className="sb-about-hero-card">
         <div className="sb-about-hero">
           <div className="sb-about-avatar" aria-hidden="true">
-            <Cat size={32} className="sb-about-avatar__icon" />
+            <CompanionIcon size={32} className="sb-about-avatar__icon" />
           </div>
           <div className="sb-about-hero__info">
             <div className="sb-about-title-row">

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import { Card, MasonryGrid, Row, Toggle, Select, Button } from '../ui'
+import { useCompanion } from '../../../companions/index.js'
 import {
   Keyboard,
   MousePointer,
@@ -19,9 +20,11 @@ import {
   Zap,
   MessageSquare,
   Eye,
+  Sparkles,
 } from 'lucide-react'
 
 export default function BehaviorTab({ settings, saveSettingsPatch, capabilities }) {
+  const companion = useCompanion(settings.companion)
   const [typingPerm, setTypingPerm] = useState(null)
   const isLinux = window.api?.platform === 'linux'
   const isWin32 = window.api?.platform === 'win32'
@@ -139,29 +142,80 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
           </>
         )}
 
-        <Row
-          icon={MousePointer}
-          label="Mouse movement"
-          hint="React when mouse moves quickly near the cat"
-        >
-          <Toggle
-            checked={Boolean(settings.mouseReaction)}
-            onChange={(e) => saveSettingsPatch({ mouseReaction: e.target.checked })}
-            ariaLabel="Mouse movement reaction"
-          />
-        </Row>
+        {companion.capabilities?.pounceAtCursor && (
+          <Row
+            icon={MousePointer}
+            label="Mouse movement"
+            hint={companion.sp('React when mouse moves quickly near the cat')}
+          >
+            <Toggle
+              checked={Boolean(settings.mouseReaction)}
+              onChange={(e) => saveSettingsPatch({ mouseReaction: e.target.checked })}
+              ariaLabel="Mouse movement reaction"
+            />
+          </Row>
+        )}
 
-        <Row
-          icon={Eye}
-          label="Eyes follow cursor"
-          hint="Her pupils follow your mouse. Uses a little extra CPU."
-        >
-          <Toggle
-            checked={Boolean(settings.eyeTracking)}
-            onChange={(e) => saveSettingsPatch({ eyeTracking: e.target.checked })}
-            ariaLabel="Eyes follow cursor"
-          />
-        </Row>
+        {companion.capabilities?.eyeShift && (
+          <Row
+            icon={Eye}
+            label="Eyes follow cursor"
+            hint="Her pupils follow your mouse. Uses a little extra CPU."
+          >
+            <Toggle
+              checked={Boolean(settings.eyeTracking)}
+              onChange={(e) => saveSettingsPatch({ eyeTracking: e.target.checked })}
+              ariaLabel="Eyes follow cursor"
+            />
+          </Row>
+        )}
+
+        {companion.capabilities?.heelFollow && (
+          <>
+            <Row
+              icon={MousePointer}
+              label="Follow my cursor"
+              hint="Occasionally walks over to visit your cursor along the floor"
+            >
+              <Toggle
+                checked={settings.dogFollowCursor !== false}
+                onChange={(e) => saveSettingsPatch({ dogFollowCursor: e.target.checked })}
+                ariaLabel="Follow my cursor"
+              />
+            </Row>
+
+            <Row
+              icon={RefreshCw}
+              label="Follow frequency"
+              hint="How often she comes to visit your cursor"
+            >
+              <Select
+                value={settings.dogFollowFrequency || 'sometimes'}
+                onChange={(e) => saveSettingsPatch({ dogFollowFrequency: e.target.value })}
+                options={[
+                  { value: 'often', label: 'Often (45-90s)' },
+                  { value: 'sometimes', label: 'Sometimes (3-6m)' },
+                  { value: 'rarely', label: 'Rarely (10-15m)' },
+                ]}
+                ariaLabel="Follow frequency"
+              />
+            </Row>
+          </>
+        )}
+
+        {companion.capabilities?.zoomies && (
+          <Row
+            icon={Sparkles}
+            label="Zoomies"
+            hint="Occasional playful sprints across the floor when idle"
+          >
+            <Toggle
+              checked={settings.dogZoomies !== false}
+              onChange={(e) => saveSettingsPatch({ dogZoomies: e.target.checked })}
+              ariaLabel="Zoomies"
+            />
+          </Row>
+        )}
 
         <Row
           icon={AppWindow}
@@ -193,13 +247,13 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
 
         <Row
           icon={MessageSquare}
-          label="Cat remarks"
-          hint="Show occasional speech bubble remarks from the cat"
+          label={companion.sp('Cat remarks')}
+          hint={companion.sp('Show occasional speech bubble remarks from the cat')}
         >
           <Toggle
             checked={settings.catRemarks !== false}
             onChange={(e) => saveSettingsPatch({ catRemarks: e.target.checked })}
-            ariaLabel="Cat remarks"
+            ariaLabel={companion.sp('Cat remarks')}
           />
         </Row>
       </Card>
@@ -224,7 +278,7 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
         <Row
           icon={Move}
           label="Drag behavior"
-          hint="Hold the right mouse button on the cat to move her"
+          hint={companion.sp('Hold the right mouse button on the cat to move her')}
         >
           <Toggle
             checked={settings.dragBehavior !== false}
@@ -331,7 +385,7 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
         <Row
           icon={Moon}
           label="Pause hunger while sleeping"
-          hint="Do not increase hunger when the cat is sleeping"
+          hint={companion.sp('Do not increase hunger when the cat is sleeping')}
         >
           <Toggle
             checked={settings.hungerPauseSleeping !== false}
@@ -399,7 +453,7 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
         <Row
           icon={Moon}
           label="Pause thirst while sleeping"
-          hint="Do not increase thirst when the cat is sleeping"
+          hint={companion.sp('Do not increase thirst when the cat is sleeping')}
         >
           <Toggle
             checked={settings.thirstPauseSleeping !== false}
@@ -416,27 +470,29 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
       >
         <Row
           icon={Volume2}
-          label="Meow when ignored"
-          hint="Meow if a hunger or thirst card is ignored (requires Cat voice enabled)"
+          label={companion.sp('Meow when ignored')}
+          hint={companion.sp('Meow if a hunger or thirst card is ignored (requires Cat voice enabled)')}
         >
           <Toggle
             checked={settings.needsMeowWhenIgnored !== false}
             onChange={(e) => saveSettingsPatch({ needsMeowWhenIgnored: e.target.checked })}
-            ariaLabel="Meow when ignored"
+            ariaLabel={companion.sp('Meow when ignored')}
           />
         </Row>
 
-        <Row
-          icon={Hand}
-          label="Swat at cursor when ignored"
-          hint="Play a swat animation near the cursor when hunger or thirst is ignored"
-        >
-          <Toggle
-            checked={Boolean(settings.needsSwatWhenIgnored)}
-            onChange={(e) => saveSettingsPatch({ needsSwatWhenIgnored: e.target.checked })}
-            ariaLabel="Swat at cursor when ignored"
-          />
-        </Row>
+        {companion.capabilities?.pounceAtCursor && (
+          <Row
+            icon={Hand}
+            label="Swat at cursor when ignored"
+            hint="Play a swat animation near the cursor when hunger or thirst is ignored"
+          >
+            <Toggle
+              checked={Boolean(settings.needsSwatWhenIgnored)}
+              onChange={(e) => saveSettingsPatch({ needsSwatWhenIgnored: e.target.checked })}
+              ariaLabel="Swat at cursor when ignored"
+            />
+          </Row>
+        )}
       </Card>
 
       <Card
@@ -459,7 +515,7 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
         <Row
           icon={Smile}
           label="Mood indicator"
-          hint="Display mood icon near the cat"
+          hint={companion.sp('Display mood icon near the cat')}
         >
           <Select
             value={settings.moodIndicator || 'hover'}

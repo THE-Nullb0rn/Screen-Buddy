@@ -1,0 +1,1 @@
+export const INACTIVITY_SLEEP_AFTER_MS = 60000

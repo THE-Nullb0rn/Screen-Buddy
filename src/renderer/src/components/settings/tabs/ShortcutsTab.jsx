@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { Card, MasonryGrid, Row, Kbd, Button } from '../ui'
+import { useCompanion } from '../../../companions/index.js'
 import { Keyboard, Pause, MessageSquare, Copy, Check, Terminal, Bell } from 'lucide-react'
 
 function splitAccelerator(accel, isLinux) {
@@ -16,6 +17,7 @@ function splitAccelerator(accel, isLinux) {
 }
 
 export default function ShortcutsTab({ settings }) {
+  const companion = useCompanion(settings?.companion)
   const [copiedId, setCopiedId] = useState(null)
   const [shortcutStatus, setShortcutStatus] = useState({})
   const platform = window.api?.platform || 'linux'
@@ -48,7 +50,7 @@ export default function ShortcutsTab({ settings }) {
   const hyprlandBinds = [
     {
       id: 'call',
-      label: 'Call cat',
+      label: companion.sp('Call cat'),
       code: 'bind = CTRL ALT, C, exec, touch "$XDG_RUNTIME_DIR/screen-buddy-call"',
     },
     {
@@ -67,15 +69,15 @@ export default function ShortcutsTab({ settings }) {
     {
       settingKey: 'shortcutCallCat',
       icon: Bell,
-      label: 'Call cat',
-      hint: 'Call the cat to walk to your cursor',
+      label: companion.sp('Call cat'),
+      hint: companion.sp('Call the cat to walk to your cursor'),
       accel: settings?.shortcutCallCat || (isWin32 ? 'Ctrl+Alt+Shift+C' : 'Ctrl+Alt+C'),
     },
     {
       settingKey: 'shortcutTogglePause',
       icon: Pause,
       label: 'Stay put',
-      hint: 'Keep the cat in place and prevent autonomous walking',
+      hint: companion.sp('Keep the cat in place and prevent autonomous walking'),
       accel: settings?.shortcutTogglePause || 'Ctrl+Alt+P',
     },
     {

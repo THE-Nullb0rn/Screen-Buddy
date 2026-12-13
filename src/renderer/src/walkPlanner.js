@@ -12,6 +12,57 @@ export const RUN_SPEED_MAX_PX_S = 320
 export const WALK_PX_PER_CYCLE = 111
 export const RUN_PX_PER_CYCLE = 219
 export const WALK_END_EASE_MS = 250
+export const DOG_ACCEL_MS = 250
+export const DOG_DECEL_MS = 300
+
+/**
+ * Asymmetric smooth elapsed-time (dt) trapezoid profile:
+ * accelerates over accelMs (~0.25s), cruises, decelerates over decelMs (~0.3s) to 0,
+ * with zero overshoot (clamped strictly to [0, 1]).
+ */
+export function evalSmoothDtTween(
+  elapsedMs,
+  durationMs,
+  distPx,
+  accelMs = DOG_ACCEL_MS,
+  decelMs = DOG_DECEL_MS
+) {
+  const T = Math.max(1, durationMs)
+  const e = Math.max(0, Math.min(T, elapsedMs))
+  let a = Math.max(0, accelMs)
+  let d = Math.max(0, decelMs)
+  if (a + d > T) {
+    const scale = T / Math.max(1, a + d)
+    a *= scale
+    d *= scale
+  }
+  const denomMs = Math.max(1, T - 0.5 * a - 0.5 * d)
+  const cruisePxPerSec = (Math.abs(distPx) * 1000) / denomMs
+
+  if (e >= T) {
+    return { fraction: 1, speedPxPerSec: 0 }
+  }
+  if (a > 0 && e < a) {
+    return {
+      fraction: Math.min(1, Math.max(0, (0.5 * e * e) / (a * denomMs))),
+      speedPxPerSec: cruisePxPerSec * (e / a),
+    }
+  }
+  if (e <= T - d) {
+    return {
+      fraction: Math.min(1, Math.max(0, (e - 0.5 * a) / denomMs)),
+      speedPxPerSec: cruisePxPerSec,
+    }
+  }
+  const rem = Math.max(0, T - e)
+  if (d <= 0) {
+    return { fraction: 1, speedPxPerSec: 0 }
+  }
+  return {
+    fraction: Math.min(1, Math.max(0, 1 - (0.5 * rem * rem) / (d * denomMs))),
+    speedPxPerSec: cruisePxPerSec * (rem / d),
+  }
+}
 
 export const SPEED_FACTORS = {
   slow: 0.75,

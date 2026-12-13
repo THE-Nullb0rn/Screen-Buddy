@@ -37,7 +37,7 @@ export const CARD_TIER = {
 export const TYPING_WAKE_CHANCE = 0.25
 export const TYPING_WAKE_COOLDOWN_MS = 30_000
 
-const CAT_VOICE_CLIPS = new Set(['meow', 'meow_happy', 'meow_hungry', 'purr'])
+const CAT_VOICE_CLIPS = new Set(['meow', 'meow_happy', 'meow_hungry', 'purr', 'bark'])
 
 function allow(priority = PRIORITY_LEVELS.IDLE_LIFE) {
   return { allowed: true, blockReason: null, priority }

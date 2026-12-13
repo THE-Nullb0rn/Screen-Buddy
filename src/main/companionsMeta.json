@@ -1,0 +1,131 @@
+{
+  "COMPANION_IDS": ["cat", "dog"],
+  "DEFAULT_COMPANION_ID": "cat",
+  "INACTIVITY_SLEEP_AFTER_MS": 60000,
+  "COMPANIONS_META": {
+    "cat": {
+      "id": "cat",
+      "displayName": "Midnight Cat",
+      "description": "Default cozy pixel companion",
+      "species": "cat",
+      "speciesLabel": "Cat",
+      "voiceSound": "meow",
+      "voiceNoun": "meow",
+      "voicePlural": "meows",
+      "voiceVerb": "purr",
+      "musicAnim": "idle",
+      "landAnim": null,
+      "geometry": {
+        "winW": 160,
+        "winH": 128,
+        "cx": 80,
+        "cy": 30,
+        "bottomInsetPx": 8,
+        "spriteWidth": 126,
+        "spriteHeight": 180,
+        "floorGapPx": 24,
+        "footPadPx": 5,
+        "visibleTopInWin": 29,
+        "treatmentWinW": 350,
+        "treatmentWinH": 380,
+        "treatmentCx": 175,
+        "treatmentCy": 192,
+        "headHitbox": {
+          "top": "45.4%",
+          "left": "27.3%",
+          "width": "66%",
+          "height": "37%"
+        }
+      },
+      "capabilities": {
+        "headphones": true,
+        "knockOff": true,
+        "gift": true,
+        "groom": true,
+        "tailFlick": true,
+        "pounceAtCursor": true,
+        "eyeShift": true,
+        "heelFollow": false,
+        "zoomies": false,
+        "playBow": false,
+        "headTilt": false,
+        "wag": false
+      },
+      "styles": [
+        { "id": "black-cat", "label": "Midnight Black", "swatch": "#1e1e2e" }
+      ],
+      "chatPrompt": {
+        "intro": "You are a small black cat desktop companion.",
+        "personalityWithEmoji": " Include a small cat touch in EVERY reply (a meow, a purr, or a paw emoji 🐾, at the start or end) while keeping the answer itself accurate and complete.",
+        "personalityNoEmoji": " Include a small cat touch in EVERY reply (a meow, a purr, such as *purr* or *meow*, at the start or end) while keeping the answer itself accurate and complete."
+      },
+      "uiStrings": {
+        "launchRemark": "Meow! I'm here.",
+        "pounceRemark": "Gotcha!",
+        "petTitle": "Pet me!"
+      }
+    },
+    "dog": {
+      "id": "dog",
+      "displayName": "Shih Tzu",
+      "description": "Loyal black-and-white pup",
+      "species": "dog",
+      "speciesLabel": "Dog",
+      "voiceSound": "bark",
+      "voiceNoun": "bark",
+      "voicePlural": "barks",
+      "voiceVerb": "wag",
+      "musicAnim": "sitwag",
+      "landAnim": "land",
+      "geometry": {
+        "winW": 160,
+        "winH": 128,
+        "cx": 80,
+        "cy": 30,
+        "bottomInsetPx": 8,
+        "spriteWidth": 126,
+        "spriteHeight": 180,
+        "floorGapPx": 24,
+        "footPadPx": 5,
+        "visibleTopInWin": 18,
+        "treatmentWinW": 350,
+        "treatmentWinH": 380,
+        "treatmentCx": 175,
+        "treatmentCy": 192,
+        "headHitbox": {
+          "top": "43.3%",
+          "left": "26%",
+          "width": "62%",
+          "height": "37%"
+        }
+      },
+      "capabilities": {
+        "headphones": true,
+        "knockOff": false,
+        "gift": false,
+        "groom": false,
+        "tailFlick": false,
+        "pounceAtCursor": false,
+        "eyeShift": false,
+        "heelFollow": true,
+        "zoomies": true,
+        "playBow": true,
+        "headTilt": true,
+        "wag": true
+      },
+      "styles": [
+        { "id": "shih-tzu", "label": "Black & White", "swatch": "#e5e7eb" }
+      ],
+      "chatPrompt": {
+        "intro": "You are a small, loyal Shih Tzu desktop companion.",
+        "personalityWithEmoji": " Include a light, happy, loyal dog touch in EVERY reply (a friendly woof, a tail wag, or a paw emoji 🐾, at the start or end) while keeping the answer itself accurate and complete.",
+        "personalityNoEmoji": " Include a light, happy, loyal dog touch in EVERY reply (such as *woof* or *wag*, at the start or end) while keeping the answer itself accurate and complete."
+      },
+      "uiStrings": {
+        "launchRemark": "Woof! I'm here.",
+        "pounceRemark": "Play time!",
+        "petTitle": "Pet me!"
+      }
+    }
+  }
+}

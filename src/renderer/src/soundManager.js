@@ -7,13 +7,14 @@
  */
 
 import { evaluateSoundPermission } from './priorityRules.js'
+import { getCompanion } from './companions/index.js'
 
 const soundModules = import.meta.glob('./assets/sounds/*.{ogg,mp3,wav}', {
   eager: true,
   import: 'default',
 })
 
-const CAT_VOICE_CLIPS = new Set(['meow', 'meow_happy', 'meow_hungry', 'purr'])
+const CAT_VOICE_CLIPS = new Set(['meow', 'meow_happy', 'meow_hungry', 'purr', 'bark'])
 
 let currentVoiceAudio = null
 let lastVoiceTime = 0
@@ -33,7 +34,22 @@ export function stopActiveSounds() {
   currentVoiceAudio = null
 }
 
-function resolveSoundUrl(clipName) {
+function resolveSoundUrl(clipName, companionId = 'cat') {
+  const companion = getCompanion(companionId)
+  const voiceClip = companion.voiceSound || 'meow'
+
+  if (companion.id === 'dog') {
+    const targetClip = clipName === 'munch' ? 'munch' : voiceClip
+    for (const [path, url] of Object.entries(soundModules)) {
+      const filename = path.split('/').pop().replace(/\.[^/.]+$/, '')
+      if (filename === targetClip) {
+        return url
+      }
+    }
+    // Never fall back to meow for the dog; stay silent if bark.wav is missing.
+    return null
+  }
+
   for (const [path, url] of Object.entries(soundModules)) {
     const filename = path.split('/').pop().replace(/\.[^/.]+$/, '')
     if (filename === clipName) {
@@ -45,7 +61,7 @@ function resolveSoundUrl(clipName) {
   if (clipName !== 'munch') {
     for (const [path, url] of Object.entries(soundModules)) {
       const filename = path.split('/').pop().replace(/\.[^/.]+$/, '')
-      if (filename === 'meow') {
+      if (filename === voiceClip) {
         return url
       }
     }
@@ -118,7 +134,7 @@ export function playSound(
     }
   }
 
-  const url = resolveSoundUrl(clipName)
+  const url = resolveSoundUrl(clipName, settings?.companion)
   if (!url) {
     // Missing file is silent
     return false

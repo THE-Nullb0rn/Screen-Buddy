@@ -98,6 +98,7 @@ contextBridge.exposeInMainWorld('api', {
   getMainPerfStats: () => safeInvoke('perf:get-stats'),
   getCursorOffset: () => safeInvoke('mascot:get-cursor-offset'),
   notifyCallWalkState: (callId) => safeSend('mascot:call-state', callId),
+  sendAnimTest: (payload) => safeSend('debug:anim-test', payload),
   reportWalkState: (state) => safeSend('mascot:walk-state', state),
   getDisplayGeometry: () => safeInvoke('display:get-geometry'),
   getStartupDelayState: () => safeInvoke('startup:get-delay-state'),
@@ -171,6 +172,7 @@ contextBridge.exposeInMainWorld('api', {
       'power:lock-screen',
       'power:unlock-screen',
       'power:idle',
+      'power:activity',
       'media:status',
       'app:focus-changed',
       'typing:activity',
@@ -191,6 +193,7 @@ contextBridge.exposeInMainWorld('api', {
       'platform:capabilities-updated',
       'settings:select-tab',
       'updates:state',
+      'debug:anim-test',
     ]
     if (!ALLOWED.includes(channel)) {
       console.warn('[preload] Blocked subscription to unknown channel:', channel)

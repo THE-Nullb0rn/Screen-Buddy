@@ -36,6 +36,8 @@ class UiohookProvider extends TypingProvider {
     super()
     this._uiohook = null
     this._keydownHandler = null
+    this._mousedownHandler = null
+    this._wheelHandler = null
     this._started = false
     this._ctrlHeld = false
     this._altHeld = false
@@ -86,7 +88,7 @@ class UiohookProvider extends TypingProvider {
     return { status: 'granted', instructions: '' }
   }
 
-  async start(onActivity) {
+  async start(onActivity, onRawActivity = null) {
     if (process.platform !== 'win32') {
       throw new Error('UiohookProvider is only supported on win32')
     }
@@ -107,6 +109,9 @@ class UiohookProvider extends TypingProvider {
     // only check transient allowlist/modifier state in memory and emit activity timestamps.
     this._keydownHandler = (e) => {
       if (!e || typeof e.keycode !== 'number') return
+      if (onRawActivity) {
+        onRawActivity('key_raw')
+      }
       const code = e.keycode
 
       if (MODIFIER_KEYCODES.has(code)) {
@@ -125,7 +130,18 @@ class UiohookProvider extends TypingProvider {
       }
     }
 
+    this._mousedownHandler = () => {
+      if (onRawActivity) onRawActivity('mouse_button')
+    }
+    this._wheelHandler = () => {
+      if (onRawActivity) onRawActivity('mouse_wheel')
+    }
+
     uIOhook.on('keydown', this._keydownHandler)
+    if (onRawActivity) {
+      uIOhook.on('mousedown', this._mousedownHandler)
+      uIOhook.on('wheel', this._wheelHandler)
+    }
     try {
       uIOhook.start()
       this._started = true
@@ -146,7 +162,23 @@ class UiohookProvider extends TypingProvider {
         /* ignore listener cleanup errors */
       }
     }
+    if (uIOhook && this._mousedownHandler) {
+      try {
+        uIOhook.removeListener('mousedown', this._mousedownHandler)
+      } catch (_) {
+        /* ignore listener cleanup errors */
+      }
+    }
+    if (uIOhook && this._wheelHandler) {
+      try {
+        uIOhook.removeListener('wheel', this._wheelHandler)
+      } catch (_) {
+        /* ignore listener cleanup errors */
+      }
+    }
     this._keydownHandler = null
+    this._mousedownHandler = null
+    this._wheelHandler = null
 
     if (uIOhook && this._started) {
       try {
