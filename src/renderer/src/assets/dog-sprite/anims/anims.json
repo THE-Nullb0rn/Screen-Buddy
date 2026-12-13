@@ -29,6 +29,15 @@
       "cellWidth": 210,
       "cellHeight": 300
     },
+    "trot": {
+      "name": "trot",
+      "frames": 6,
+      "fps": 11,
+      "mode": "loop",
+      "anchor": "ground",
+      "cellWidth": 210,
+      "cellHeight": 300
+    },
     "sitwag": {
       "name": "sitwag",
       "frames": 4,
@@ -197,6 +206,15 @@
       "name": "run",
       "frames": 6,
       "fps": 13,
+      "mode": "loop",
+      "anchor": "ground",
+      "cellWidth": 210,
+      "cellHeight": 300
+    },
+    "trot": {
+      "name": "trot",
+      "frames": 6,
+      "fps": 11,
       "mode": "loop",
       "anchor": "ground",
       "cellWidth": 210,

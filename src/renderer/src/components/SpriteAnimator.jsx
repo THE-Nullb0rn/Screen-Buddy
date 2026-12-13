@@ -1230,10 +1230,14 @@ export default function SpriteAnimator({
 
   const effectiveSpeed = catAnimationSpeed ?? animationSpeed ?? speed ?? 'normal'
   activeAnimNameRef.current = activeAsset.animName
+  // Keep frame index continuous when swapping between normal & headphones variants of the same animation.
+  const animationFrameKey = activeAsset.isStrip
+    ? `${activeAsset.companionId || 'cat'}:${activeAsset.animName}`
+    : activeAsset.assetKey
 
   const { currentFrame, cellWidth, cellHeight, columns } = useSpriteAnimation({
     animation: activeAsset.animName,
-    assetKey: activeAsset.assetKey,
+    assetKey: animationFrameKey,
     manifest,
     stripConfig: activeAsset.isStrip ? activeAsset.stripConfig : null,
     fpsMultiplier: activeAsset.fpsMultiplier || 1,

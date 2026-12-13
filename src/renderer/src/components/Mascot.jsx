@@ -21,7 +21,9 @@ import {
   formatIdleLog,
   SPEED_RAMP_DURATION_MS,
   SPEED_CLASS_HYSTERESIS_MS,
-  evaluateSpeedRampStep,
+  ARRIVAL_STEPDOWN_MIN_DIST_PX,
+  getSpeedRampDurationMs,
+  stepRampedMovement,
 } from '../dogBehavior.js'
 import { useMood, moodModifiers, MOOD_EMOJIS } from '../hooks/useMood'
 import { isFocusReactionEligible, pickFocusReactionAnimation } from '../focusReaction'
@@ -1757,6 +1759,7 @@ export default function Mascot({
     holdPose = false,
     skipStartAccent = false,
     startSpeedOverride = null,
+    targetSpeedOverride = null,
     onArrive,
     onAbort
   }) => {
@@ -1920,6 +1923,10 @@ export default function Mascot({
     }
 
     const moveId = ++moveSeqRef.current
+    const capturedPrevSpeed = walkTweenRef.current?.currentSpeedPxS ?? lastActiveWalkSpeedRef.current
+    const effectiveStartSpeed = Number.isFinite(startSpeedOverride) && startSpeedOverride > 0
+      ? startSpeedOverride
+      : (kind === 'retarget' && Number.isFinite(capturedPrevSpeed) && capturedPrevSpeed > 0 ? capturedPrevSpeed : null)
     let moveEnded = false
     let fallbackTimeout = null
     let cancelWaitShown = null
@@ -2004,8 +2011,17 @@ export default function Mascot({
       walkCyclesCompletedRef.current = 0
       const startNow = performance.now()
       const moveSource = kind || (anim === 'run' ? 'run' : 'roam')
+      const targetClassSpeed = Number.isFinite(targetSpeedOverride) && targetSpeedOverride > 0 ? targetSpeedOverride : groundSpeed
+      const hasStartSpeed = Number.isFinite(effectiveStartSpeed) && effectiveStartSpeed > 0
+      const isRamping = hasStartSpeed && Math.abs(targetClassSpeed - effectiveStartSpeed) >= 5
+      const rampMs = isRamping ? getSpeedRampDurationMs(effectiveStartSpeed, targetClassSpeed, isDog) : 0
+      const enableArrivalStepDown = isDog && realMoveDist > ARRIVAL_STEPDOWN_MIN_DIST_PX
+      const startLogSpeed = hasStartSpeed ? effectiveStartSpeed : groundSpeed
+      if (isRamping) {
+        lastSpeedClassSwitchAtRef.current = startNow
+      }
       console.log(`[move] start source=${moveSource} anim=${anim} from=(${Math.round(realStartX)},${Math.round(posRef.current.y)}) to=(${Math.round(targetX)},${Math.round(posRef.current.y)}) dist=${Math.round(realMoveDist)}`)
-      console.log(`[walk] segment start anim=${anim} speed=${groundSpeed.toFixed(1)} reason=${moveSource} elapsed_ms=0`)
+      console.log(`[walk] segment start anim=${anim} speed=${startLogSpeed.toFixed(1)} target=${targetClassSpeed.toFixed(1)} ramp_ms=${rampMs} reason=${moveSource}`)
       walkTweenRef.current = {
         moveId,
         kind: moveSource,
@@ -2023,9 +2039,12 @@ export default function Mascot({
         lastTickNow: startNow,
         lastMoveSampleAt: startNow,
         duration: realDuration,
-        rampFromSpeed: Number.isFinite(startSpeedOverride) && startSpeedOverride > 0 ? startSpeedOverride : null,
-        rampToSpeed: groundSpeed,
-        currentSpeedPxS: Number.isFinite(startSpeedOverride) && startSpeedOverride > 0 ? startSpeedOverride : 0,
+        rampFromSpeed: isRamping ? effectiveStartSpeed : null,
+        rampToSpeed: targetClassSpeed,
+        rampDurationMs: rampMs,
+        enableArrivalStepDown,
+        rampDoneLogged: false,
+        currentSpeedPxS: hasStartSpeed ? effectiveStartSpeed : 0,
         warnedWrongDrawnAnim: false,
         rafCount: 0,
         cyclesAccum: 0,
@@ -3517,6 +3536,7 @@ export default function Mascot({
           !tween.warnedWrongDrawnAnim &&
           currentDrawnAnimRef.current &&
           currentDrawnAnimRef.current !== 'walk' &&
+          currentDrawnAnimRef.current !== 'trot' &&
           currentDrawnAnimRef.current !== 'run'
         ) {
           tween.warnedWrongDrawnAnim = true
@@ -3524,33 +3544,52 @@ export default function Mascot({
         }
 
         const elapsed = Math.max(0, now - tween.startTime)
-        const { fraction, speedPxPerSec } = evalTrapezoidTween(elapsed, tween.duration, tween.dist)
-        let effectiveSpeedPxS = speedPxPerSec
-        if (tween.rampFromSpeed != null && tween.rampToSpeed != null && elapsed < SPEED_RAMP_DURATION_MS) {
-          const ramp = evaluateSpeedRampStep({
-            startSpeed: tween.rampFromSpeed,
+        const dtMs = Math.max(0, Math.min(100, now - (tween.lastTickNow || tween.startTime)))
+        const targetX = tween.targetX
+        let newX = targetX
+        let effectiveSpeedPxS = 0
+        let reachedTarget = false
+
+        if (tween.rampFromSpeed != null || (tween.isDog && tween.enableArrivalStepDown)) {
+          const rampStep = stepRampedMovement({
+            currentX: tween.lastRenderedX,
+            targetX,
+            startSpeed: tween.rampFromSpeed ?? tween.rampToSpeed,
             targetSpeed: tween.rampToSpeed,
             elapsedMs: elapsed,
-            durationMs: SPEED_RAMP_DURATION_MS,
+            dtMs,
+            rampDurationMs: tween.rampDurationMs ?? SPEED_RAMP_DURATION_MS,
+            supportsTrot: Boolean(tween.isDog),
+            enableArrivalStepDown: Boolean(tween.enableArrivalStepDown),
           })
-          effectiveSpeedPxS = ramp.speedPxPerSec
-          if (ramp.anim !== tween.anim && now - lastSpeedClassSwitchAtRef.current >= SPEED_CLASS_HYSTERESIS_MS) {
-            lastSpeedClassSwitchAtRef.current = now
-            tween.anim = ramp.anim
-            const nextMovePose = ramp.anim === 'walk'
+          newX = rampStep.newX
+          effectiveSpeedPxS = rampStep.speedPxPerSec
+          reachedTarget = rampStep.arrived
+
+          if (tween.rampFromSpeed != null && !rampStep.ramping && !tween.rampDoneLogged) {
+            tween.rampDoneLogged = true
+            console.log(`[walk] ramp done speed=${tween.rampToSpeed.toFixed(1)}`)
+          }
+          if (rampStep.anim !== tween.anim) {
+            console.log(`[walk] anim switch ${tween.anim}->${rampStep.anim} speed=${effectiveSpeedPxS.toFixed(1)} reason=ramp`)
+            tween.anim = rampStep.anim
+            const nextMovePose = rampStep.anim === 'walk'
               ? (tween.dir === 'left' ? 'walk-left' : 'walk-right')
-              : (tween.dir === 'left' ? `${ramp.anim}-left` : `${ramp.anim}-right`)
+              : (tween.dir === 'left' ? `${rampStep.anim}-left` : `${rampStep.anim}-right`)
             if (poseRef.current !== nextMovePose) {
               poseRef.current = nextMovePose
               setPose(nextMovePose)
             }
           }
+        } else {
+          const { fraction, speedPxPerSec } = evalTrapezoidTween(elapsed, tween.duration, tween.dist)
+          newX = tween.startX + (targetX - tween.startX) * fraction
+          effectiveSpeedPxS = speedPxPerSec
+          reachedTarget = elapsed >= tween.duration
         }
+
         tween.currentSpeedPxS = effectiveSpeedPxS
         lastActiveWalkSpeedRef.current = effectiveSpeedPxS
-
-        const targetX = tween.targetX
-        const newX = tween.startX + (targetX - tween.startX) * fraction
 
         const strideL = Math.max(1, tween.strideL || WALK_PX_PER_CYCLE)
         const baseFps = tween.baseFps || 12
@@ -3562,16 +3601,15 @@ export default function Mascot({
 
         if (tween.isDog && isDebugRef.current && now - (tween.lastMoveSampleAt || 0) >= 1000) {
           tween.lastMoveSampleAt = now
-          const activeAnim = chooseMovementAnimForSpeed(speedPxPerSec, tween.anim, 'idle')
-          console.log(`[move] anim=${activeAnim} speed=${Math.round(speedPxPerSec)} pos=${Math.round(newX)}`)
+          const activeAnim = chooseMovementAnimForSpeed(effectiveSpeedPxS, tween.anim, 'idle')
+          console.log(`[move] anim=${activeAnim} speed=${Math.round(effectiveSpeedPxS)} pos=${Math.round(newX)}`)
         }
 
-        const dtMs = Math.max(0, now - (tween.lastTickNow || tween.startTime))
         tween.cyclesAccum = (tween.cyclesAccum || 0) + (dtMs / 1000) * cyclesPerSec
         tween.lastTickNow = now
         tween.rafCount = (tween.rafCount || 0) + 1
 
-        if (elapsed >= tween.duration) {
+        if (reachedTarget) {
           posRef.current = { x: targetX, y: posRef.current.y }
           tween.lastRenderedX = targetX
           tween.endReason = 'arrived'
@@ -6389,6 +6427,15 @@ export default function Mascot({
   } else if (displayPose === 'walk-right') {
     animationName = 'walk'
     flipped = false
+  } else if (displayPose === 'trot-left') {
+    animationName = 'trot'
+    flipped = true
+  } else if (displayPose === 'trot-right') {
+    animationName = 'trot'
+    flipped = false
+  } else if (displayPose === 'trot') {
+    animationName = 'trot'
+    flipped = standingFacingRef.current === 'left'
   } else if (displayPose === 'run-left') {
     animationName = 'run'
     flipped = true
@@ -6716,25 +6763,26 @@ export default function Mascot({
         clearTimeout(heelSitwagTimeoutRef.current)
         heelSitwagTimeoutRef.current = null
         cancelIdleAndOneShotRef.current?.()
-        const nowPerf = performance.now()
-        const inFlightAnim = walkTweenRef.current?.anim
-        let nextAnim = res.anim
-        if (
-          res.action === 'retarget' &&
-          inFlightAnim &&
-          nextAnim !== inFlightAnim &&
-          nowPerf - lastSpeedClassSwitchAtRef.current < SPEED_CLASS_HYSTERESIS_MS
-        ) {
-          nextAnim = inFlightAnim
-        } else if (res.action === 'retarget' && inFlightAnim && nextAnim !== inFlightAnim) {
-          lastSpeedClassSwitchAtRef.current = nowPerf
-        }
+        const isRetarget = res.action === 'retarget'
+        const inFlightTween = walkTweenRef.current
+        const livePrevSpeed = inFlightTween?.currentSpeedPxS ?? lastActiveWalkSpeedRef.current
+        const speedFactor = typeof catAnimationSpeedRef.current === 'number'
+          ? catAnimationSpeedRef.current
+          : (SPEED_FACTORS[catAnimationSpeedRef.current] || 1.0)
+        const speedMult = getMovementSpeedMultiplier(statsRef.current?.energy ?? 100, new Date())
+        const hysteresisActive = isRetarget && (performance.now() - lastSpeedClassSwitchAtRef.current < SPEED_CLASS_HYSTERESIS_MS)
+        const desiredClassSpeed = hysteresisActive && inFlightTween?.rampToSpeed
+          ? inFlightTween.rampToSpeed
+          : (res.anim === 'run' ? DOG_RUN_SPEED_PX_S : DOG_WALK_SPEED_PX_S) * speedMult * speedFactor
+        // Keep the current animation at t=0 on retarget; internal ramp switches happen at speed thresholds.
+        const initialAnim = (isRetarget && inFlightTween?.anim) ? inFlightTween.anim : res.anim
         performMovementRef.current({
-          anim: nextAnim,
+          anim: initialAnim,
           distanceOrTarget: { targetX: res.targetX },
           forcedDir: res.flipped ? 'left' : 'right',
-          kind: res.action === 'retarget' ? 'retarget' : 'roam',
-          startSpeedOverride: res.action === 'retarget' ? lastActiveWalkSpeedRef.current : null,
+          kind: isRetarget ? 'retarget' : 'roam',
+          startSpeedOverride: isRetarget && livePrevSpeed > 0 ? livePrevSpeed : null,
+          targetSpeedOverride: isRetarget ? desiredClassSpeed : null,
           onArrive: () => {
             if (followSmRef.current?.getState().phase === 'APPROACH') {
               runFollowStep(lastHeelCursorXRef.current ?? posRef.current.x, false)

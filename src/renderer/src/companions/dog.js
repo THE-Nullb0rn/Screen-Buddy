@@ -13,13 +13,14 @@ const hpStripModules = import.meta.glob('../assets/dog-sprite/anims/headphones/*
 
 const hpStripLoaders = {}
 for (const [path, loader] of Object.entries(hpStripModules)) {
-  const name = path.split('/').pop().replace(/\.png$/, '')
+  const name = path.split('/').pop().replace(/(?:-headphones)?\.png$/, '')
   hpStripLoaders[name] = loader
 }
 
 export const DOG_ANIM_ALIASES = {
   idle: { anim: 'idle' },
   walk: { anim: 'walk' },
+  trot: { anim: 'trot' },
   run: { anim: 'run' },
   stalk: { anim: 'walk' },
   sleep: { anim: 'sleep' },

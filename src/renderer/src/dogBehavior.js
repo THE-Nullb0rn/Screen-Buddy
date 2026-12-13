@@ -13,6 +13,10 @@ import { INACTIVITY_SLEEP_AFTER_MS } from '../../main/inactivityConfig.js'
 export const DOG_WALK_SPEED_PX_S = 85
 export const DOG_WALK_PX_PER_CYCLE = 56.67
 
+// Trot strip: 6 frames @ 11 fps -> 0.5455 s/cycle. 107 * (6/11) = 58.36 px/cycle.
+export const DOG_TROT_SPEED_PX_S = 107
+export const DOG_TROT_PX_PER_CYCLE = 58.36
+
 // Run strip: 6 frames @ 13 fps -> 0.4615 s/cycle. 130 * (6/13) = 60.0 px/cycle.
 export const DOG_RUN_SPEED_PX_S = 130
 export const DOG_RUN_PX_PER_CYCLE = 60
@@ -559,43 +563,164 @@ export function formatIdleLog({
   return frozenOn ? `${base} frozen_on=${frozenOn}` : base
 }
 
-// ── Smooth Run <-> Walk Speed Ramp & Hysteresis ──────────────────────────────
-export const SPEED_RAMP_DURATION_MS = 500 // 400-600 ms smooth transition
-export const SPEED_CLASS_HYSTERESIS_MS = 1200 // min 1.2s between run <-> walk switches
-export const SPEED_RAMP_MIDPOINT_PX_S = 105 // midpoint between walk (85) and run (130)
+// ── Smooth Run <-> Trot <-> Walk Speed Ramp & Hysteresis ─────────────────────
+export const SPEED_RAMP_DURATION_MS = 500 // 400-600 ms smooth transition (non-trot)
+export const SPEED_RAMP_TROT_DURATION_MS = 700 // ~700 ms when ramp crosses trot
+export const SPEED_CLASS_HYSTERESIS_MS = 1200 // min 1.2s between speed-class ramp starts
+export const SPEED_RAMP_MIDPOINT_PX_S = 105 // midpoint when trot is absent (cat)
+export const SPEED_RAMP_TROT_HIGH_PX_S = 117 // run <-> trot boundary
+export const SPEED_RAMP_TROT_LOW_PX_S = 96 // trot <-> walk boundary
+export const ARRIVAL_STEPDOWN_MIN_DIST_PX = 120
+
+export function selectRampAnim(
+  speedPxPerSec,
+  {
+    supportsTrot = false,
+    midpointPxS = SPEED_RAMP_MIDPOINT_PX_S,
+    trotHighPxS = SPEED_RAMP_TROT_HIGH_PX_S,
+    trotLowPxS = SPEED_RAMP_TROT_LOW_PX_S,
+  } = {}
+) {
+  if (!supportsTrot) {
+    return speedPxPerSec >= midpointPxS ? 'run' : 'walk'
+  }
+  if (speedPxPerSec >= trotHighPxS) return 'run'
+  if (speedPxPerSec >= trotLowPxS) return 'trot'
+  return 'walk'
+}
+
+export function getSpeedRampDurationMs(startSpeed, targetSpeed, supportsTrot = false) {
+  if (!supportsTrot) return SPEED_RAMP_DURATION_MS
+  const crossesTrot =
+    (startSpeed >= SPEED_RAMP_TROT_HIGH_PX_S && targetSpeed < SPEED_RAMP_TROT_LOW_PX_S) ||
+    (startSpeed < SPEED_RAMP_TROT_LOW_PX_S && targetSpeed >= SPEED_RAMP_TROT_HIGH_PX_S)
+  return crossesTrot ? SPEED_RAMP_TROT_DURATION_MS : SPEED_RAMP_DURATION_MS
+}
 
 export function evaluateSpeedRampStep({
   startSpeed = DOG_WALK_SPEED_PX_S,
   targetSpeed = DOG_WALK_SPEED_PX_S,
   elapsedMs = 0,
-  durationMs = SPEED_RAMP_DURATION_MS,
+  durationMs,
+  supportsTrot = false,
   midpointPxS = SPEED_RAMP_MIDPOINT_PX_S,
+  trotHighPxS = SPEED_RAMP_TROT_HIGH_PX_S,
+  trotLowPxS = SPEED_RAMP_TROT_LOW_PX_S,
 } = {}) {
-  const t = durationMs > 0 ? Math.max(0, Math.min(1, elapsedMs / durationMs)) : 1
+  const effectiveDurationMs = Number.isFinite(durationMs)
+    ? durationMs
+    : getSpeedRampDurationMs(startSpeed, targetSpeed, supportsTrot)
+  const t = effectiveDurationMs > 0 ? Math.max(0, Math.min(1, elapsedMs / effectiveDurationMs)) : 1
   const eased = t * t * (3 - 2 * t)
   const speedPxPerSec = Math.max(0, startSpeed + (targetSpeed - startSpeed) * eased)
-  const anim = speedPxPerSec >= midpointPxS ? 'run' : 'walk'
-  return { speedPxPerSec, anim, ramping: t < 1 }
+  const anim = selectRampAnim(speedPxPerSec, { supportsTrot, midpointPxS, trotHighPxS, trotLowPxS })
+  return { speedPxPerSec, anim, ramping: t < 1, durationMs: effectiveDurationMs }
+}
+
+/**
+ * Pure position + speed integrator for ramped movement segments (e.g. retargeting run <-> trot <-> walk).
+ * Starts at exact startSpeed & currentX with zero discontinuity, ramps via smoothstep over
+ * rampDurationMs, switches animation at thresholds, eases out near targetX, and never overshoots.
+ */
+export function stepRampedMovement({
+  currentX = 0,
+  targetX = 0,
+  startSpeed = DOG_WALK_SPEED_PX_S,
+  targetSpeed = DOG_WALK_SPEED_PX_S,
+  elapsedMs = 0,
+  dtMs = 16,
+  rampDurationMs,
+  decelWindowMs = 300,
+  supportsTrot = false,
+  enableArrivalStepDown = false,
+  midpointPxS = SPEED_RAMP_MIDPOINT_PX_S,
+  trotHighPxS = SPEED_RAMP_TROT_HIGH_PX_S,
+  trotLowPxS = SPEED_RAMP_TROT_LOW_PX_S,
+} = {}) {
+  const rem = Math.abs(targetX - currentX)
+  if (rem <= 0.5) {
+    return {
+      newX: targetX,
+      speedPxPerSec: 0,
+      anim: selectRampAnim(targetSpeed, { supportsTrot, midpointPxS, trotHighPxS, trotLowPxS }),
+      ramping: false,
+      arrived: true,
+    }
+  }
+
+  const dir = targetX >= currentX ? 1 : -1
+  const ramp = evaluateSpeedRampStep({
+    startSpeed,
+    targetSpeed,
+    elapsedMs,
+    durationMs: rampDurationMs,
+    supportsTrot,
+    midpointPxS,
+    trotHighPxS,
+    trotLowPxS,
+  })
+
+  const baseDecelDist = 0.5 * DOG_WALK_SPEED_PX_S * (decelWindowMs / 1000)
+  let desiredSpeed = ramp.speedPxPerSec
+  let anim = ramp.anim
+
+  // When running with enough distance (> ~120px total), step down run -> trot -> walk into arrival.
+  if (supportsTrot && enableArrivalStepDown && targetSpeed >= trotHighPxS && rem <= ARRIVAL_STEPDOWN_MIN_DIST_PX) {
+    const tRem = Math.max(0, Math.min(1, (rem - baseDecelDist) / Math.max(1, ARRIVAL_STEPDOWN_MIN_DIST_PX - baseDecelDist)))
+    const easedRem = tRem * tRem * (3 - 2 * tRem)
+    const arrivalCap = DOG_WALK_SPEED_PX_S + (targetSpeed - DOG_WALK_SPEED_PX_S) * easedRem
+    desiredSpeed = Math.min(desiredSpeed, arrivalCap)
+    anim = rem <= baseDecelDist
+      ? 'walk'
+      : selectRampAnim(desiredSpeed, { supportsTrot, midpointPxS, trotHighPxS, trotLowPxS })
+  }
+
+  const decelDist = 0.5 * desiredSpeed * (decelWindowMs / 1000)
+  const effectiveSpeed = rem <= decelDist && decelDist > 0
+    ? Math.max(15, desiredSpeed * Math.sqrt(rem / decelDist))
+    : desiredSpeed
+
+  const stepDist = Math.min(rem, effectiveSpeed * (Math.max(0, dtMs) / 1000))
+  const newX = currentX + dir * stepDist
+  const arrived = Math.abs(targetX - newX) <= 0.5
+
+  return {
+    newX: arrived ? targetX : newX,
+    speedPxPerSec: arrived ? 0 : effectiveSpeed,
+    anim,
+    ramping: ramp.ramping,
+    arrived,
+  }
 }
 
 export function createSpeedRampController({
   initialSpeed = DOG_WALK_SPEED_PX_S,
   initialAnim = 'walk',
-  rampDurationMs = SPEED_RAMP_DURATION_MS,
+  rampDurationMs,
   hysteresisMs = SPEED_CLASS_HYSTERESIS_MS,
+  supportsTrot = false,
   midpointPxS = SPEED_RAMP_MIDPOINT_PX_S,
+  trotHighPxS = SPEED_RAMP_TROT_HIGH_PX_S,
+  trotLowPxS = SPEED_RAMP_TROT_LOW_PX_S,
 } = {}) {
   let currentSpeed = initialSpeed
   let startSpeed = initialSpeed
   let targetSpeed = initialSpeed
   let rampStartAtMs = 0
   let currentAnim = initialAnim
-  let lastAnimSwitchAtMs = -Infinity
+  let lastRampStartAtMs = -Infinity
 
   function setTarget({ targetSpeed: nextTarget, nowMs = Date.now() } = {}) {
+    const clampedTarget = Math.max(0, nextTarget)
+    // Enforce hysteresis from the START of a speed-class ramp, not between internal anim switches.
+    if (clampedTarget !== targetSpeed && nowMs - lastRampStartAtMs < hysteresisMs) {
+      return false
+    }
     startSpeed = currentSpeed
-    targetSpeed = Math.max(0, nextTarget)
+    targetSpeed = clampedTarget
     rampStartAtMs = nowMs
+    lastRampStartAtMs = nowMs
+    return true
   }
 
   function step(nowMs = Date.now()) {
@@ -604,13 +729,13 @@ export function createSpeedRampController({
       targetSpeed,
       elapsedMs: Math.max(0, nowMs - rampStartAtMs),
       durationMs: rampDurationMs,
+      supportsTrot,
       midpointPxS,
+      trotHighPxS,
+      trotLowPxS,
     })
     currentSpeed = res.speedPxPerSec
-    if (res.anim !== currentAnim && nowMs - lastAnimSwitchAtMs >= hysteresisMs) {
-      currentAnim = res.anim
-      lastAnimSwitchAtMs = nowMs
-    }
+    currentAnim = res.anim
     return {
       speedPxPerSec: currentSpeed,
       anim: currentAnim,
@@ -621,6 +746,6 @@ export function createSpeedRampController({
   return {
     setTarget,
     step,
-    getState: () => ({ currentSpeed, targetSpeed, currentAnim, lastAnimSwitchAtMs }),
+    getState: () => ({ currentSpeed, targetSpeed, currentAnim, lastRampStartAtMs }),
   }
 }

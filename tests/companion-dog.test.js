@@ -387,9 +387,11 @@ test('dog headphones strips and settings banner/sidebar art resolve properly', a
     const dog = getCompanion('dog')
     assert.equal(dog.capabilities.headphones, true)
     const expectedHp = [
-      'idle', 'walk', 'run', 'sitwag', 'eat', 'drink', 'pet', 'typing', 'bark',
+      'idle', 'walk', 'trot', 'run', 'sitwag', 'eat', 'drink', 'pet', 'typing', 'bark',
       'headtilt', 'hungry', 'playbow', 'stretch', 'thirsty',
     ]
+    assert.equal(Object.keys(dog.animsManifest.animations).length, 20)
+    assert.equal(Object.keys(dog.animsManifest.headphones).length, 15)
     for (const anim of expectedHp) {
       assert.ok(dog.hpStripLoaders[anim], `Expected dog hpStripLoaders[${anim}]`)
       const hpUrl = await loadStripUrl(anim, true, 'dog')
@@ -397,8 +399,12 @@ test('dog headphones strips and settings banner/sidebar art resolve properly', a
       const hpRes = resolveAnimation(anim, true, 'dog')
       assert.equal(hpRes.isHeadphones, true, `Expected ${anim} to resolve to headphones strip`)
     }
-    // Normal stripLoaders must not include headphones/ collisions
-    assert.equal(Object.keys(dog.stripLoaders).length, Object.keys(dog.animsManifest.animations).length)
+    // Normal stripLoaders must include every manifest animation and must not include headphones/ collisions
+    for (const anim of Object.keys(dog.animsManifest.animations)) {
+      assert.ok(dog.stripLoaders[anim], `Expected dog stripLoaders[${anim}]`)
+      const normUrl = await loadStripUrl(anim, false, 'dog')
+      assert.ok(typeof normUrl === 'string' && !normUrl.includes('headphones'), `Expected normal URL for ${anim}, got ${normUrl}`)
+    }
 
     // talk resolves to bark with headphones; only sleep/wakeup/drag/fall/land fall back to normal strip
     const hpTalk = resolveAnimation('talk', true, 'dog')
@@ -596,6 +602,7 @@ test('Part 3 & Part 4: raw activity detection (key_raw/mouse_button/mouse_wheel/
   assert.equal(shouldStartWalkWithDrawnAnim({ expectedAnim: 'walk', currentDrawnAnim: 'idle' }), false)
   assert.equal(shouldStartWalkWithDrawnAnim({ expectedAnim: 'walk', currentDrawnAnim: 'sitwag' }), false)
   assert.equal(shouldStartWalkWithDrawnAnim({ expectedAnim: 'walk', currentDrawnAnim: 'walk' }), true)
+  assert.equal(shouldStartWalkWithDrawnAnim({ expectedAnim: 'trot', currentDrawnAnim: 'trot' }), true)
   assert.equal(shouldStartWalkWithDrawnAnim({ expectedAnim: 'run', currentDrawnAnim: 'run' }), true)
 })
 
@@ -656,15 +663,231 @@ test('Part 1, 3, 4: reminder keeps headphones, animation chain successors comple
     assert.equal(rEnd.speedPxPerSec, 85)
     assert.equal(rEnd.ramping, false)
 
-    // Hysteresis blocks rapid run -> walk -> run within 1200ms
+    // Hysteresis blocks rapid run -> walk -> run within 1200ms of ramp start
     const ctrl = createSpeedRampController({ initialSpeed: 130, initialAnim: 'run' })
-    ctrl.setTarget({ targetSpeed: 85, nowMs: 1000 })
+    assert.equal(ctrl.setTarget({ targetSpeed: 85, nowMs: 1000 }), true)
     const s1 = ctrl.step(1500)
     assert.equal(s1.anim, 'walk')
-    ctrl.setTarget({ targetSpeed: 130, nowMs: 1600 })
-    const s2 = ctrl.step(2100) // only 600ms since switch at 1500
-    assert.equal(s2.anim, 'walk', 'hysteresis must hold walk for 1200ms')
-    const s3 = ctrl.step(2750) // >= 1200ms since switch
+    assert.equal(ctrl.setTarget({ targetSpeed: 130, nowMs: 1600 }), false)
+    const s2 = ctrl.step(2100) // blocked by hysteresis from ramp start at 1000
+    assert.equal(s2.anim, 'walk', 'hysteresis must hold walk for 1200ms from ramp start')
+    assert.equal(ctrl.setTarget({ targetSpeed: 130, nowMs: 2250 }), true) // >= 1200ms since 1000
+    const s3 = ctrl.step(2750)
     assert.equal(s3.anim, 'run')
+  })
+})
+
+test('Part 1 follow-up: stepRampedMovement keeps speed and position continuous on retarget (135 -> 85 and 85 -> 130)', async () => {
+  await withViteSsr(async (server) => {
+    const { stepRampedMovement } = await server.ssrLoadModule('/src/dogBehavior.js')
+
+    // Case 1: 135 -> 85 px/s over 500 ms across a long target
+    let x = 200
+    const targetX = 800
+    let prevX = x
+    let prevSpeed = 135
+    const seenAnims = []
+    const dtMs = 16
+    for (let elapsed = 0; elapsed <= 1000; elapsed += dtMs) {
+      const step = stepRampedMovement({
+        currentX: x,
+        targetX,
+        startSpeed: 135,
+        targetSpeed: 85,
+        elapsedMs: elapsed,
+        dtMs,
+      })
+      if (elapsed === 0) {
+        assert.equal(step.speedPxPerSec, 135, 'speed at t=0 must equal previous segment speed')
+        assert.equal(step.anim, 'run')
+      }
+      assert.ok(step.speedPxPerSec >= 85 - 1e-6 && step.speedPxPerSec <= 135 + 1e-6, `speed ${step.speedPxPerSec} out of [85, 135]`)
+      assert.ok(step.speedPxPerSec <= prevSpeed + 1e-6, 'speed should not spike upward during 135->85 ramp')
+      assert.ok(step.newX >= prevX, 'position must advance monotonically without jumping backward')
+      assert.ok(step.newX - prevX <= 135 * (dtMs / 1000) + 0.01, 'no position jump at segment boundary')
+      if (elapsed < 250) {
+        assert.equal(step.anim, 'run', `expected run in first half at elapsed=${elapsed}`)
+      }
+      if (elapsed >= 300) {
+        assert.equal(step.anim, 'walk', `expected walk after midpoint at elapsed=${elapsed}`)
+      }
+      seenAnims.push(step.anim)
+      prevX = step.newX
+      prevSpeed = step.speedPxPerSec
+      x = step.newX
+    }
+    assert.ok(seenAnims.includes('run') && seenAnims.includes('walk'))
+
+    // Verify arrival eases cleanly to targetX with no overshoot
+    let xArr = 760
+    for (let i = 0; i < 60; i++) {
+      const s = stepRampedMovement({
+        currentX: xArr,
+        targetX: 800,
+        startSpeed: 85,
+        targetSpeed: 85,
+        elapsedMs: 500 + i * 16,
+        dtMs: 16,
+      })
+      assert.ok(s.newX <= 800, 'must not overshoot targetX')
+      xArr = s.newX
+      if (s.arrived) break
+    }
+    assert.equal(xArr, 800)
+
+    // Case 2: 85 -> 130 px/s over 500 ms
+    let x2 = 100
+    let prevX2 = x2
+    let prevSpeed2 = 85
+    const seenAnims2 = []
+    for (let elapsed = 0; elapsed <= 1000; elapsed += dtMs) {
+      const step = stepRampedMovement({
+        currentX: x2,
+        targetX: 900,
+        startSpeed: 85,
+        targetSpeed: 130,
+        elapsedMs: elapsed,
+        dtMs,
+      })
+      if (elapsed === 0) {
+        assert.equal(step.speedPxPerSec, 85, 'speed at t=0 must equal previous segment speed')
+        assert.equal(step.anim, 'walk')
+      }
+      assert.ok(step.speedPxPerSec >= 85 - 1e-6 && step.speedPxPerSec <= 130 + 1e-6, `speed ${step.speedPxPerSec} out of [85, 130]`)
+      assert.ok(step.speedPxPerSec >= prevSpeed2 - 1e-6, 'speed should not drop during 85->130 ramp')
+      assert.ok(step.newX >= prevX2, 'position must be continuous')
+      assert.ok(step.newX - prevX2 <= 130 * (dtMs / 1000) + 0.01, 'no position jump at segment boundary')
+      if (elapsed < 220) {
+        assert.equal(step.anim, 'walk', `expected walk in first half at elapsed=${elapsed}`)
+      }
+      if (elapsed >= 300) {
+        assert.equal(step.anim, 'run', `expected run after midpoint at elapsed=${elapsed}`)
+      }
+      seenAnims2.push(step.anim)
+      prevX2 = step.newX
+      prevSpeed2 = step.speedPxPerSec
+      x2 = step.newX
+    }
+    assert.ok(seenAnims2.includes('walk') && seenAnims2.includes('run'))
+  })
+})
+
+test('trot ramp integration: (a)-(f) run<->trot<->walk, continuity, hp resolution, and cat unaffected', async () => {
+  await withViteSsr(async (server) => {
+    const {
+      DOG_WALK_SPEED_PX_S,
+      DOG_TROT_SPEED_PX_S,
+      DOG_RUN_SPEED_PX_S,
+      SPEED_RAMP_DURATION_MS,
+      SPEED_RAMP_TROT_DURATION_MS,
+      evaluateSpeedRampStep,
+      stepRampedMovement,
+      createSpeedRampController,
+      getSpeedRampDurationMs,
+    } = await server.ssrLoadModule('/src/dogBehavior.js')
+    const { resolveAnimation } = await server.ssrLoadModule('/src/components/SpriteAnimator.jsx')
+    const { getCompanion } = await server.ssrLoadModule('/src/companions/index.js')
+
+    assert.equal(DOG_WALK_SPEED_PX_S, 85)
+    assert.equal(DOG_TROT_SPEED_PX_S, 107)
+    assert.equal(DOG_RUN_SPEED_PX_S, 130)
+    assert.equal(getSpeedRampDurationMs(130, 85, true), SPEED_RAMP_TROT_DURATION_MS)
+    assert.equal(SPEED_RAMP_TROT_DURATION_MS, 700)
+    assert.equal(getSpeedRampDurationMs(130, 130, true), SPEED_RAMP_DURATION_MS)
+    assert.equal(getSpeedRampDurationMs(130, 85, false), SPEED_RAMP_DURATION_MS)
+
+    // (a) run -> walk visits run, trot, walk in order and never walk before trot
+    const orderDown = []
+    let prevDownSpeed = 130
+    for (let t = 0; t <= 700; t += 20) {
+      const s = evaluateSpeedRampStep({
+        startSpeed: 130,
+        targetSpeed: 85,
+        elapsedMs: t,
+        supportsTrot: true,
+      })
+      if (orderDown[orderDown.length - 1] !== s.anim) orderDown.push(s.anim)
+      // (c) continuous speed (bounded step delta, monotonic decrease)
+      assert.ok(s.speedPxPerSec <= prevDownSpeed + 1e-6)
+      assert.ok(prevDownSpeed - s.speedPxPerSec <= 5, `speed jump too large at t=${t}`)
+      prevDownSpeed = s.speedPxPerSec
+    }
+    assert.deepEqual(orderDown, ['run', 'trot', 'walk'])
+
+    // (b) walk -> run visits walk, trot, run in order
+    const orderUp = []
+    let prevUpSpeed = 85
+    for (let t = 0; t <= 700; t += 20) {
+      const s = evaluateSpeedRampStep({
+        startSpeed: 85,
+        targetSpeed: 130,
+        elapsedMs: t,
+        supportsTrot: true,
+      })
+      if (orderUp[orderUp.length - 1] !== s.anim) orderUp.push(s.anim)
+      assert.ok(s.speedPxPerSec >= prevUpSpeed - 1e-6)
+      assert.ok(s.speedPxPerSec - prevUpSpeed <= 5, `speed jump too large at t=${t}`)
+      prevUpSpeed = s.speedPxPerSec
+    }
+    assert.deepEqual(orderUp, ['walk', 'trot', 'run'])
+
+    // Hysteresis counts from START of ramp, not between internal anim switches
+    const ctrl = createSpeedRampController({ initialSpeed: 130, initialAnim: 'run', supportsTrot: true })
+    assert.equal(ctrl.setTarget({ targetSpeed: 85, nowMs: 1000 }), true)
+    assert.equal(ctrl.step(1000).anim, 'run')
+    assert.equal(ctrl.step(1350).anim, 'trot')
+    assert.equal(ctrl.step(1700).anim, 'walk')
+    // Blocked if < 1200ms since ramp start at 1000
+    assert.equal(ctrl.setTarget({ targetSpeed: 130, nowMs: 2000 }), false)
+    // Allowed once >= 1200ms since ramp start at 1000
+    assert.equal(ctrl.setTarget({ targetSpeed: 130, nowMs: 2250 }), true)
+
+    // (d) run -> run and walk -> walk retargets never show trot
+    for (let t = 0; t <= 500; t += 25) {
+      const rr = evaluateSpeedRampStep({ startSpeed: 130, targetSpeed: 130, elapsedMs: t, supportsTrot: true })
+      assert.equal(rr.anim, 'run')
+      const ww = evaluateSpeedRampStep({ startSpeed: 85, targetSpeed: 85, elapsedMs: t, supportsTrot: true })
+      assert.equal(ww.anim, 'walk')
+    }
+
+    // Arrival deceleration from run (>120px remaining) steps down through trot -> walk
+    let ax = 100
+    const arrivalOrder = []
+    for (let i = 0; i < 200; i++) {
+      const step = stepRampedMovement({
+        currentX: ax,
+        targetX: 320,
+        startSpeed: 130,
+        targetSpeed: 130,
+        elapsedMs: i * 16,
+        dtMs: 16,
+        supportsTrot: true,
+        enableArrivalStepDown: true,
+      })
+      if (arrivalOrder[arrivalOrder.length - 1] !== step.anim) arrivalOrder.push(step.anim)
+      ax = step.newX
+      if (step.arrived) break
+    }
+    assert.equal(ax, 320)
+    assert.deepEqual(arrivalOrder, ['run', 'trot', 'walk'])
+
+    // (e) trot resolves to hp strip when listening=true and normal strip when listening=false
+    const trotHp = resolveAnimation('trot', true, 'dog')
+    assert.equal(trotHp.name, 'trot')
+    assert.equal(trotHp.isHeadphones, true)
+    const trotNorm = resolveAnimation('trot', false, 'dog')
+    assert.equal(trotNorm.name, 'trot')
+    assert.equal(trotNorm.isHeadphones, false)
+
+    // (f) cat is unaffected (no trot in cat manifest, 2-state ramp unchanged)
+    const cat = getCompanion('cat')
+    assert.equal(cat.animsManifest.animations.trot, undefined)
+    const catOrder = []
+    for (let t = 0; t <= 500; t += 25) {
+      const s = evaluateSpeedRampStep({ startSpeed: 130, targetSpeed: 85, elapsedMs: t, supportsTrot: false })
+      if (catOrder[catOrder.length - 1] !== s.anim) catOrder.push(s.anim)
+      assert.notEqual(s.anim, 'trot')
+    }
+    assert.deepEqual(catOrder, ['run', 'walk'])
   })
 })

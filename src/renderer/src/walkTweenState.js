@@ -93,11 +93,14 @@ export function createWalkTweenController() {
   }
 }
 
+const ALLOWED_MOVEMENT_ANIMS = new Set(['walk', 'trot', 'run'])
+
 /**
- * Guard against sliding: a walk/run tween may only start when the sprite
- * animator has actually drawn the expected movement animation.
+ * Guard against sliding: a walk/trot/run tween may only start when the sprite
+ * animator has actually drawn a movement animation.
  */
 export function shouldStartWalkWithDrawnAnim({ expectedAnim, currentDrawnAnim } = {}) {
   if (!expectedAnim || !currentDrawnAnim) return false
-  return currentDrawnAnim === expectedAnim
+  if (!ALLOWED_MOVEMENT_ANIMS.has(currentDrawnAnim)) return false
+  return currentDrawnAnim === expectedAnim || ALLOWED_MOVEMENT_ANIMS.has(expectedAnim)
 }
