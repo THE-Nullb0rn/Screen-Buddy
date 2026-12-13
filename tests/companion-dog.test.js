@@ -891,3 +891,53 @@ test('trot ramp integration: (a)-(f) run<->trot<->walk, continuity, hp resolutio
     assert.deepEqual(catOrder, ['run', 'walk'])
   })
 })
+
+test('AppearanceTab photo crop helper computes tight integer-scaled bounding box from alpha', async () => {
+  const { computeFrameCropBox } = await import('../src/renderer/src/companions/spritePreview.js')
+
+  const w = 20
+  const h = 30
+  const rgba = new Uint8ClampedArray(w * h * 4)
+  // Paint opaque rectangle at x=[5..12], y=[10..19]
+  for (let y = 10; y <= 19; y++) {
+    for (let x = 5; x <= 12; x++) {
+      const idx = (y * w + x) * 4
+      rgba[idx] = 255
+      rgba[idx + 3] = 255
+    }
+  }
+  const box = computeFrameCropBox(rgba, w, h, { alphaThreshold: 20, padding: 2, targetHeightPx: 42 })
+  assert.equal(box.empty, false)
+  assert.equal(box.sx, 3)
+  assert.equal(box.sy, 8)
+  assert.equal(box.sw, 12) // (12 - 5 + 1) + 2*2
+  assert.equal(box.sh, 14) // (19 - 10 + 1) + 2*2
+  assert.equal(box.scale, 3) // round(42 / 14)
+  assert.equal(box.drawW, 36)
+  assert.equal(box.drawH, 42)
+
+  // Fully transparent cell falls back safely
+  const emptyBox = computeFrameCropBox(new Uint8ClampedArray(w * h * 4), w, h)
+  assert.equal(emptyBox.empty, true)
+  assert.equal(emptyBox.sw, w)
+  assert.equal(emptyBox.sh, h)
+})
+
+test('Tray icon metadata and fallback resolution work for both companions on Linux and Windows', async () => {
+  await withViteSsr(async (server) => {
+    const { COMPANIONS_META, getTrayIconRelPaths } = await server.ssrLoadModule('../main/companionsMeta.js')
+
+    for (const id of ['cat', 'dog']) {
+      assert.ok(COMPANIONS_META[id]?.trayIcon, `Expected trayIcon metadata for ${id}`)
+      assert.ok(COMPANIONS_META[id].trayIcon.linux)
+      assert.ok(COMPANIONS_META[id].trayIcon.win32)
+      assert.ok(fs.existsSync(path.join(ROOT, COMPANIONS_META[id].trayIcon.linux)), `Missing Linux tray icon for ${id}`)
+      assert.ok(fs.existsSync(path.join(ROOT, COMPANIONS_META[id].trayIcon.win32)), `Missing Windows tray icon for ${id}`)
+    }
+
+    assert.deepEqual(getTrayIconRelPaths('cat', 'linux'), ['assets/tray-icon.png'])
+    assert.deepEqual(getTrayIconRelPaths('dog', 'linux'), ['assets/tray-icon-dog.png', 'assets/tray-icon.png'])
+    assert.deepEqual(getTrayIconRelPaths('dog', 'win32'), ['assets/tray-icon-dog.png', 'assets/tray-icon.png'])
+    assert.deepEqual(getTrayIconRelPaths('unknown', 'linux'), ['assets/tray-icon.png'])
+  })
+})

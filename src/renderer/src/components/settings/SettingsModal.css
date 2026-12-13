@@ -959,6 +959,113 @@
   color: var(--text-muted);
 }
 
+/* ── Companion Photo Picker Card ── */
+.sb-companion-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  container-type: inline-size;
+}
+
+@container (max-width: 419px) {
+  .sb-companion-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 460px) {
+  .sb-companion-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sb-companion-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background-color: var(--input-bg);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.sb-companion-card:hover {
+  border-color: var(--accent);
+}
+
+.sb-companion-card:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.sb-companion-card--selected {
+  border-color: var(--accent);
+  background-color: var(--accent-soft);
+}
+
+.sb-companion-check {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background-color: var(--accent);
+  color: var(--accent-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  z-index: 1;
+}
+
+.sb-companion-photo {
+  height: 164px;
+  border-radius: 8px;
+  background-color: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: hidden;
+  padding: 4px;
+}
+
+.sb-companion-canvas {
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.sb-companion-canvas--ready {
+  opacity: 1;
+}
+
+.sb-companion-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sb-companion-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sb-companion-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 /* ── Toggles ─────────────────────────────────────────────────────────────── */
 .sb-toggle {
   display: inline-flex;

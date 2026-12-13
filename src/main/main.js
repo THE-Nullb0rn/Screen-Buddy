@@ -124,7 +124,7 @@ const {
   resolveOverlayWindowPosition,
   computeBubblePosition,
 } = require('./displayGeometry')
-const { getCompanionMeta, INACTIVITY_SLEEP_AFTER_MS } = require('./companionsMeta')
+const { getCompanionMeta, getTrayIconRelPaths, normalizeCompanionId, INACTIVITY_SLEEP_AFTER_MS } = require('./companionsMeta')
 const { createPositionOwner } = require('./positionOwner')
 
 // Electron single-instance guard — prevent duplicate processes.
@@ -3694,7 +3694,8 @@ let trayRetryTimeout = null
 let trayRetryCount = 0
 const MAX_TRAY_RETRIES = 24
 
-let cachedTrayIcon = null
+const cachedTrayIcons = new Map()
+let lastTrayCompanionId = null
 let cachedAppIcon = null
 
 function getAppWindowIcon() {
@@ -3723,30 +3724,53 @@ function getAppWindowIcon() {
   return undefined
 }
 
-function getTrayIcon() {
-  if (cachedTrayIcon && !cachedTrayIcon.isEmpty()) {
-    return cachedTrayIcon
+function getTrayIcon(companionId = settings?.companion) {
+  const id = normalizeCompanionId(companionId)
+  const existing = cachedTrayIcons.get(id)
+  if (existing && !existing.isEmpty()) {
+    return existing
   }
-  const possiblePaths = [
-    path.join(app.getAppPath(), 'assets/tray-icon.png'),
-    path.join(process.resourcesPath, 'assets/tray-icon.png'),
-  ]
-  for (const iconPath of possiblePaths) {
-    if (fs.existsSync(iconPath)) {
-      const icon = nativeImage.createFromPath(iconPath)
-      if (!icon.isEmpty()) {
-        cachedTrayIcon = icon
-        return cachedTrayIcon
+  const relPaths = getTrayIconRelPaths(id, process.platform)
+  for (const rel of relPaths) {
+    const possiblePaths = [
+      path.join(app.getAppPath(), rel),
+      path.join(process.resourcesPath, rel),
+    ]
+    for (const iconPath of possiblePaths) {
+      if (fs.existsSync(iconPath)) {
+        const icon = nativeImage.createFromPath(iconPath)
+        if (!icon.isEmpty()) {
+          cachedTrayIcons.set(id, icon)
+          return icon
+        }
+        console.warn('[tray] icon file at %s is empty, trying fallback', iconPath)
       }
-      console.warn('[tray] icon file at %s is empty, falling back to placeholder', iconPath)
     }
   }
   console.warn('[tray] icon file missing, falling back to placeholder')
-  cachedTrayIcon = nativeImage.createFromDataURL(
+  const placeholder = nativeImage.createFromDataURL(
     'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAACklEQVQ' +
     'I12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg=='
   )
-  return cachedTrayIcon
+  cachedTrayIcons.set(id, placeholder)
+  return placeholder
+}
+
+/**
+ * Updates the existing tray icon when the active companion changes.
+ */
+function updateTrayIcon(companionId = settings?.companion) {
+  if (!tray || tray.isDestroyed()) return
+  const id = normalizeCompanionId(companionId)
+  if (lastTrayCompanionId === id) return
+  try {
+    const icon = getTrayIcon(id)
+    tray.setImage(icon)
+    lastTrayCompanionId = id
+    console.log(`[tray] icon=${id}`)
+  } catch (err) {
+    console.warn('[tray] setImage failed:', err.message)
+  }
 }
 
 /**
@@ -3765,6 +3789,7 @@ function destroyTray() {
     }
     tray = null
   }
+  lastTrayCompanionId = null
   trayRetryCount = 0
 }
 
@@ -3777,8 +3802,11 @@ function createTray() {
   if (tray) return
 
   try {
-    const icon = getTrayIcon()
+    const id = normalizeCompanionId(settings?.companion)
+    const icon = getTrayIcon(id)
     tray = new Tray(icon)
+    lastTrayCompanionId = id
+    console.log(`[tray] icon=${id}`)
     tray.setToolTip('screen-buddy')
     if (process.platform === 'win32') {
       tray.on('click', () => {
@@ -3973,10 +4001,12 @@ function registerIpcHandlers() {
     }
     notifyUpdaterSettingsChanged(settings)
 
-    // Toggle system tray icon based on showTrayIcon setting
+    // Toggle system tray icon based on showTrayIcon setting and sync companion icon
     if (settings.showTrayIcon !== false) {
       if (!tray) {
         createTray()
+      } else {
+        updateTrayIcon(settings.companion)
       }
     } else {
       if (tray) {

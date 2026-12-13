@@ -15,6 +15,11 @@
       "voiceVerb": "purr",
       "musicAnim": "idle",
       "landAnim": null,
+      "trayIcon": {
+        "linux": "assets/tray-icon.png",
+        "win32": "assets/tray-icon.png",
+        "default": "assets/tray-icon.png"
+      },
       "geometry": {
         "winW": 160,
         "winH": 128,
@@ -77,6 +82,11 @@
       "voiceVerb": "wag",
       "musicAnim": "sitwag",
       "landAnim": "land",
+      "trayIcon": {
+        "linux": "assets/tray-icon-dog.png",
+        "win32": "assets/tray-icon-dog.png",
+        "default": "assets/tray-icon-dog.png"
+      },
       "geometry": {
         "winW": 160,
         "winH": 128,
