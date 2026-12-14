@@ -136,6 +136,7 @@ contextBridge.exposeInMainWorld('api', {
     getStatus: () => safeInvoke('notifications:status'),
   },
   reportActivity: () => safeSend('mascot:activity'),
+  getMediaStatus: () => safeInvoke('media:get-status'),
   sendReminderState: (state) => safeSend('reminder:state', state),
 
   chat: {

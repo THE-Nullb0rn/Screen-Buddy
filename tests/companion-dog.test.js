@@ -941,3 +941,203 @@ test('Tray icon metadata and fallback resolution work for both companions on Lin
     assert.deepEqual(getTrayIconRelPaths('unknown', 'linux'), ['assets/tray-icon.png'])
   })
 })
+
+test('Task A(a): stuck once-animation (headtilt) recovers on hp<->normal swap and re-request', async () => {
+  const { computeOnceAnimSwapState } = await import('../src/renderer/src/walkTweenState.js')
+
+  // Mid-animation hp <-> normal swap preserves frame index without skipping end completion
+  const midSwap = computeOnceAnimSwapState({
+    currentIdx: 1,
+    newTotalFrames: 3,
+    isLoop: false,
+    prevAnim: 'headtilt',
+    nextAnim: 'headtilt',
+    isVariantSwap: true,
+    alreadyEnded: false,
+  })
+  assert.equal(midSwap.nextIdx, 1)
+  assert.equal(midSwap.shouldNotifyEnd, false)
+
+  // If variant swap lands on or past the last frame, it must notify end so it never freezes
+  const clampEndSwap = computeOnceAnimSwapState({
+    currentIdx: 5,
+    newTotalFrames: 3,
+    isLoop: false,
+    prevAnim: 'headtilt',
+    nextAnim: 'headtilt',
+    isVariantSwap: true,
+    alreadyEnded: false,
+  })
+  assert.equal(clampEndSwap.nextIdx, 2)
+  assert.equal(clampEndSwap.shouldNotifyEnd, true)
+
+  // Re-requesting an already-completed once animation (e.g. headtilt -> headtilt) restarts from 0
+  const reRequest = computeOnceAnimSwapState({
+    currentIdx: 2,
+    newTotalFrames: 3,
+    isLoop: false,
+    prevAnim: 'headtilt',
+    nextAnim: 'headtilt',
+    isVariantSwap: false,
+    alreadyEnded: true,
+  })
+  assert.equal(reRequest.nextIdx, 0)
+  assert.equal(reRequest.shouldRestartTimer, true)
+
+  // Mid-animation interruption by another request resets to 0 and restarts
+  const interrupt = computeOnceAnimSwapState({
+    currentIdx: 1,
+    newTotalFrames: 16,
+    isLoop: true,
+    prevAnim: 'headtilt',
+    nextAnim: 'idle',
+    isVariantSwap: false,
+    alreadyEnded: false,
+  })
+  assert.equal(interrupt.nextIdx, 0)
+  assert.equal(interrupt.shouldRestartTimer, true)
+
+  // Verify SpriteAnimator.jsx uses playGeneration in animationFrameKey so re-requests restart
+  const animSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/src/components/SpriteAnimator.jsx'), 'utf8')
+  assert.ok(animSrc.includes('playGeneration'), 'SpriteAnimator must include playGeneration to restart completed once animations')
+})
+
+test('Task A(b): sliding guard blocks translation unless drawn anim is walk/trot/run and retarget cancels cleanly', async () => {
+  const { evaluateTranslatingGuard, shouldStartWalkWithDrawnAnim } = await import('../src/renderer/src/walkTweenState.js')
+
+  for (const nonMove of ['idle', 'headtilt', 'sitwag', 'sleep', 'stretch', 'playbow']) {
+    const recoverRes = evaluateTranslatingGuard({
+      isTranslating: true,
+      currentDrawnAnim: nonMove,
+      isBlockedByHigherPriority: false,
+    })
+    assert.equal(recoverRes.allowTranslate, false)
+    assert.equal(recoverRes.action, 'recover')
+
+    const abortRes = evaluateTranslatingGuard({
+      isTranslating: true,
+      currentDrawnAnim: nonMove,
+      isBlockedByHigherPriority: true,
+    })
+    assert.equal(abortRes.allowTranslate, false)
+    assert.equal(abortRes.action, 'abort')
+  }
+
+  for (const moveAnim of ['walk', 'trot', 'run']) {
+    const okRes = evaluateTranslatingGuard({
+      isTranslating: true,
+      currentDrawnAnim: moveAnim,
+      isBlockedByHigherPriority: false,
+    })
+    assert.equal(okRes.allowTranslate, true)
+    assert.equal(okRes.action, 'ok')
+    assert.equal(shouldStartWalkWithDrawnAnim({ expectedAnim: moveAnim, currentDrawnAnim: moveAnim }), true)
+  }
+
+  // Verify Mascot.jsx includes trot in speedRef/catAnimationSpeed and cancels activeMoveHandleRef in cancelActiveLifeChain
+  const mascotSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/src/components/Mascot.jsx'), 'utf8')
+  assert.ok(mascotSrc.includes("displayPose.startsWith('trot')"), 'SpriteAnimator props must include trot for speedRef/catAnimationSpeed')
+  assert.ok(mascotSrc.includes('evaluateTranslatingGuard('), 'Mascot rAF loop must enforce evaluateTranslatingGuard')
+})
+
+test('Task B & C: cat is named Blacky and gendered templates resolve cleanly for cat (she/her) and dog (he/him/his)', async () => {
+  await withViteSsr(async (server) => {
+    const { getCompanion, normalizeCompanionId, sp, pronoun } = await server.ssrLoadModule('/src/companions/index.js')
+
+    assert.equal(getCompanion('cat').displayName, 'Blacky')
+    assert.equal(normalizeCompanionId('blacky'), 'cat')
+    assert.equal(normalizeCompanionId('cat'), 'cat')
+    assert.equal(pronoun('cat', 'subject'), 'she')
+    assert.equal(pronoun('cat', 'object'), 'her')
+    assert.equal(pronoun('cat', 'possessive'), 'her')
+    assert.equal(pronoun('dog', 'subject'), 'he')
+    assert.equal(pronoun('dog', 'object'), 'him')
+    assert.equal(pronoun('dog', 'possessive'), 'his')
+
+    const templates = [
+      '{His} pupils follow your mouse. Uses a little extra CPU.',
+      'How often {she} comes to visit your cursor',
+      'Left click gives {her} a small reaction and feeds {her} when hungry',
+      'Hold the right mouse button on the cat to move {her}',
+      'Mouse button that picks {her} up',
+      "When {she's} ignored",
+    ]
+
+    for (const tmpl of templates) {
+      const catOut = sp(tmpl, 'cat')
+      const dogOut = sp(tmpl, 'dog')
+      assert.equal(/\b(he|him|his|himself|he's)\b/i.test(catOut), false, `Unexpected male pronoun in cat string: ${catOut}`)
+      assert.equal(/\b(she|her|hers|herself|she's)\b/i.test(dogOut), false, `Unexpected female pronoun in dog string: ${dogOut}`)
+    }
+
+    assert.equal(sp('{His} pupils follow your mouse.', 'cat'), 'Her pupils follow your mouse.')
+    assert.equal(sp('{His} pupils follow your mouse.', 'dog'), 'His pupils follow your mouse.')
+    assert.equal(sp('Left click gives {her} a small reaction and feeds {her} when hungry', 'dog'), 'Left click gives him a small reaction and feeds him when hungry')
+    assert.equal(sp("When {she's} ignored", 'cat'), "When she's ignored")
+    assert.equal(sp("When {she's} ignored", 'dog'), "When he's ignored")
+  })
+})
+
+test('Task 1: media mount-pull, gate re-evaluation, and reconcile decision work for cat and dog', async () => {
+  const { createMediaSubscriber, evaluateMediaListeningGate } = await import('../src/renderer/src/mediaState.js')
+  const { shouldReconcileMediaState } = require('../src/main/mediaMonitor.js')
+
+  // (a) Status arrived before renderer subscribed -> mount pull activates listening
+  let observed = null
+  const sub = createMediaSubscriber({
+    getMediaStatus: async () => ({ playing: true, artist: 'Thaman S', title: 'Buttabomma' }),
+    subscribe: () => () => {},
+    onStatus: (s) => { observed = s },
+  })
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(observed, { playing: true, artist: 'Thaman S', title: 'Buttabomma' })
+  sub.dispose()
+
+  // (b) Gate (drag or once-animation) blocks listening while playing=true, then clears -> allowed=true
+  const blockedDrag = evaluateMediaListeningGate({ mediaPlaying: true, dragging: true })
+  assert.equal(blockedDrag.allowed, false)
+  assert.equal(blockedDrag.reason, 'dragging')
+
+  const blockedOnce = evaluateMediaListeningGate({ mediaPlaying: true, oneShotPose: 'headtilt' })
+  assert.equal(blockedOnce.allowed, false)
+  assert.equal(blockedOnce.reason, 'one_shot:headtilt')
+
+  const cleared = evaluateMediaListeningGate({ mediaPlaying: true, dragging: false, oneShotPose: null })
+  assert.equal(cleared.allowed, true)
+  assert.equal(cleared.reason, 'ok')
+
+  // (c) Reconcile detects mismatch and ignores identical state
+  const mismatch = shouldReconcileMediaState(
+    { playing: false, artist: '', title: '' },
+    { playing: true, artist: 'Thaman S', title: 'Buttabomma' }
+  )
+  assert.equal(mismatch.changed, true)
+  assert.equal(mismatch.nextState.playing, true)
+
+  const same = shouldReconcileMediaState(
+    { playing: true, artist: 'Thaman S', title: 'Buttabomma' },
+    { playing: true, artist: 'Thaman S', title: 'Buttabomma' }
+  )
+  assert.equal(same.changed, false)
+})
+
+test('Task 2: processLifecycle quit/signal/crash loggers and EPIPE guard', () => {
+  const {
+    formatQuitLog,
+    formatSignalLog,
+    formatCrashLog,
+    createEpipeSafeHandler,
+  } = require('../src/main/processLifecycle.js')
+
+  assert.equal(formatQuitLog('tray', 'main'), '[quit] reason=tray source=main')
+  assert.equal(formatSignalLog('SIGTERM'), '[signal] SIGTERM received')
+  assert.equal(formatCrashLog('uncaughtException', 'boom'), '[crash] uncaughtException boom')
+
+  const fatal = []
+  const guard = createEpipeSafeHandler((err) => fatal.push(err))
+  assert.equal(guard({ code: 'EPIPE' }), false)
+  assert.equal(guard({ errno: -32 }), false)
+  assert.equal(fatal.length, 0)
+  assert.equal(guard({ code: 'EIO' }), true)
+  assert.equal(fatal.length, 1)
+})

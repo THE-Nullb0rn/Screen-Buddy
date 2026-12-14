@@ -12,12 +12,37 @@
 
 'use strict'
 
-function ignoreEpipe(err) {
-  if (err?.code === 'EPIPE') return
-  throw err
+const { formatQuitLog, formatSignalLog, formatCrashLog, createEpipeSafeHandler } = require('./processLifecycle')
+
+const epipeGuard = createEpipeSafeHandler((err) => {
+  console.error(formatCrashLog('stdioError', err?.stack || err))
+})
+process.stdout.on('error', epipeGuard)
+process.stderr.on('error', epipeGuard)
+if (process.platform !== 'win32') {
+  try {
+    process.on('SIGPIPE', () => {})
+  } catch (_) {
+    /* ignore */
+  }
 }
-process.stdout.on('error', ignoreEpipe)
-process.stderr.on('error', ignoreEpipe)
+
+process.on('uncaughtException', (err) => {
+  try {
+    console.error(formatCrashLog('uncaughtException', err?.stack || String(err)))
+  } catch (_) {
+    /* ignore */
+  }
+})
+
+process.on('unhandledRejection', (reason) => {
+  try {
+    const detail = reason && reason.stack ? reason.stack : String(reason)
+    console.error(formatCrashLog('unhandledRejection', detail))
+  } catch (_) {
+    /* ignore */
+  }
+})
 
 const {
   app,
@@ -334,7 +359,15 @@ function destroyAllWindows() {
   }
 }
 
-function beginAppQuit(reason = 'unknown') {
+function pushMediaStatusToRenderer() {
+  if (isShuttingDown) return
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('media:status', mediaMonitor.getStatus())
+  }
+}
+
+function beginAppQuit(reason = 'unknown', source = 'main') {
+  console.log(formatQuitLog(reason, source))
   console.log(`[main] Quitting application (${reason})`)
   releaseSingleInstanceLock()
   isQuitting = true
@@ -350,7 +383,8 @@ function setupSignalHandlers() {
   signalHandlersRegistered = true
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(sig, () => {
-      beginAppQuit(sig)
+      console.log(formatSignalLog(sig))
+      beginAppQuit(sig, 'signal')
     })
   }
 }
@@ -633,7 +667,9 @@ app.whenReady().then(async () => {
 
   // Start media playback monitor — sends real-time updates to renderer
   mediaMonitor.start((status) => {
-    mainWindow?.webContents.send('media:status', status)
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('media:status', status)
+    }
   })
 
   initUpdater({
@@ -667,10 +703,7 @@ app.whenReady().then(async () => {
   })
 
   mainWindow?.webContents.on('did-finish-load', () => {
-    const current = mediaMonitor.getStatus()
-    if (current && (current.playing || current.title || current.artist)) {
-      mainWindow?.webContents.send('media:status', current)
-    }
+    pushMediaStatusToRenderer()
     mainWindow?.webContents.send('stay-put:changed', isStayPut)
     mainWindow?.webContents.send('fullscreen:pause-state', hiddenStateTracker.isFullscreen())
     mainWindow?.webContents.send('startup:delay-state', { delayed: startupDelayPending })
@@ -871,11 +904,26 @@ function startDevCpuLogging() {
   }, 15000)
 }
 
-// Quit when all windows are closed (shouldn't normally happen for an overlay,
-// but keeps the app well-behaved during development).
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
-})
+  app.on('render-process-gone', (_event, webContents, details) => {
+    let proc = 'unknown'
+    try {
+      if (mainWindow && !mainWindow.isDestroyed() && webContents === mainWindow.webContents) proc = 'overlay'
+      else if (settingsWindow && !settingsWindow.isDestroyed() && webContents === settingsWindow.webContents) proc = 'settings'
+      else if (bubbleWindow && !bubbleWindow.isDestroyed() && webContents === bubbleWindow.webContents) proc = 'bubbles'
+    } catch (_) { /* ignore */ }
+    console.error(formatCrashLog('render-process-gone', `process=${proc} reason=${details?.reason} exitCode=${details?.exitCode}`))
+  })
+
+  app.on('child-process-gone', (_event, details) => {
+    console.error(formatCrashLog('child-process-gone', `type=${details?.type} reason=${details?.reason} exitCode=${details?.exitCode} name=${details?.name || ''}`))
+  })
+
+  // Quit when all windows are closed (shouldn't normally happen for an overlay,
+  // but keeps the app well-behaved during development).
+  app.on('window-all-closed', () => {
+    console.log(formatQuitLog('window-all-closed', 'app'))
+    if (process.platform !== 'darwin') app.quit()
+  })
 
 // Clean up child processes before exit
 app.on('will-quit', () => {
@@ -985,6 +1033,7 @@ app.on('will-quit', () => {
 })
 
 app.on('quit', (event, exitCode) => {
+  console.log(formatQuitLog(`app-quit(code=${exitCode})`, 'electron'))
   if (process.env.SCREEN_BUDDY_DEBUG === '1') {
     console.log(`[main] quit event (exitCode=${exitCode})`)
     console.log('[updater] fake autoInstallOnAppQuit triggered on quit event')
@@ -2477,6 +2526,13 @@ async function getBubbleWindow() {
     });
   });
 
+  bubbleWindow.webContents.on('render-process-gone', (_event, details) => {
+    console.error(formatCrashLog('render-process-gone', `process=bubbles reason=${details?.reason} exitCode=${details?.exitCode}`))
+  })
+  bubbleWindow.on('unresponsive', () => {
+    console.warn(formatCrashLog('unresponsive', 'process=bubbles'))
+  })
+
   return bubbleWindow;
 }
 
@@ -3093,7 +3149,15 @@ function openSettingsWindow(initialTab = null) {
     }
   })
 
+  settingsWindow.webContents.on('render-process-gone', (_event, details) => {
+    console.error(formatCrashLog('render-process-gone', `process=settings reason=${details?.reason} exitCode=${details?.exitCode}`))
+  })
+  settingsWindow.on('unresponsive', () => {
+    console.warn(formatCrashLog('unresponsive', 'process=settings'))
+  })
+
   settingsWindow.on('closed', () => {
+    console.log('[settings-win] closed')
     if (boundsSaveTimer) {
       clearTimeout(boundsSaveTimer)
       boundsSaveTimer = null
@@ -3159,13 +3223,21 @@ function createOverlayWindow() {
     console.log('[main] ready-to-show fired. Small window mode.')
   })
 
+  mainWindow.on('show', () => {
+    pushMediaStatusToRenderer()
+  })
+
   mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
     console.log('[main] LOAD FAILED:', { errorCode, errorDescription, validatedURL });
   });
 
   mainWindow.webContents.on('render-process-gone', (event, details) => {
     console.log('[main] RENDERER CRASHED:', details);
+    console.error(formatCrashLog('render-process-gone', `process=overlay reason=${details?.reason} exitCode=${details?.exitCode}`));
   });
+  mainWindow.on('unresponsive', () => {
+    console.warn(formatCrashLog('unresponsive', 'process=overlay'))
+  })
 
   mainWindow.webContents.on('console-message', (_event, _level, message) => {
     if (
@@ -3176,6 +3248,7 @@ function createOverlayWindow() {
         message.startsWith('[sprite-check]') ||
         message.startsWith('[sprite-test]') ||
         message.startsWith('[sprite-hold]') ||
+        message.startsWith('[media]') ||
         message.startsWith('[idle]'))
     ) {
       console.log(message)
@@ -4011,6 +4084,12 @@ function registerIpcHandlers() {
     } else {
       if (tray) {
         destroyTray()
+      }
+    }
+
+    if (changedKeys.includes('companion') || changedKeys.includes('mediaReaction')) {
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send('media:status', mediaMonitor.getStatus())
       }
     }
 
@@ -5555,6 +5634,8 @@ function registerIpcHandlers() {
   })
 
   ipcMain.handle('app:get-fast-timings', () => isFastTimingsEnv({ isPackaged: app.isPackaged, env: process.env }))
+
+  ipcMain.handle('media:get-status', () => mediaMonitor.getStatus())
 
   ipcMain.handle('app:quit', () => {
     setImmediate(() => beginAppQuit('settings'))

@@ -6,11 +6,48 @@ export const COMPANIONS_META = meta.COMPANIONS_META
 export { INACTIVITY_SLEEP_AFTER_MS } from './inactivityConfig.js'
 
 export function normalizeCompanionId(id) {
-  return COMPANION_IDS.includes(id) ? id : DEFAULT_COMPANION_ID
+  if (COMPANION_IDS.includes(id)) return id
+  if (typeof id === 'string') {
+    const lower = id.toLowerCase()
+    for (const cid of COMPANION_IDS) {
+      const aliases = COMPANIONS_META[cid]?.aliases
+      if (Array.isArray(aliases) && aliases.includes(lower)) return cid
+    }
+  }
+  return DEFAULT_COMPANION_ID
 }
 
 export function getCompanionMeta(id) {
   return COMPANIONS_META[normalizeCompanionId(id)]
+}
+
+export function pronoun(companionId = DEFAULT_COMPANION_ID, form = 'subject') {
+  const c = getCompanionMeta(companionId)
+  return c.pronouns?.[form] || c.pronouns?.subject || 'she'
+}
+
+export function applyPronouns(text, companionId = DEFAULT_COMPANION_ID) {
+  if (typeof text !== 'string') return ''
+  const c = getCompanionMeta(companionId)
+  const subj = c.pronouns?.subject || 'she'
+  const obj = c.pronouns?.object || 'her'
+  const poss = c.pronouns?.possessive || 'her'
+  const possPron = c.pronouns?.possessivePronoun || 'hers'
+  const refl = c.pronouns?.reflexive || 'herself'
+  const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1)
+  return text
+    .replace(/\{subject\}|\{she\}/g, subj)
+    .replace(/\{Subject\}|\{She\}/g, cap(subj))
+    .replace(/\{object\}|\{her\}/g, obj)
+    .replace(/\{Object\}|\{Her\}/g, cap(obj))
+    .replace(/\{possessive\}|\{his\}/g, poss)
+    .replace(/\{Possessive\}|\{His\}/g, cap(poss))
+    .replace(/\{hers\}/g, possPron)
+    .replace(/\{Hers\}/g, cap(possPron))
+    .replace(/\{herself\}/g, refl)
+    .replace(/\{Herself\}/g, cap(refl))
+    .replace(/\{she's\}/g, `${subj}'s`)
+    .replace(/\{She's\}/g, `${cap(subj)}'s`)
 }
 
 /**
@@ -36,7 +73,7 @@ export function getTrayIconRelPaths(companionId, platform = 'linux') {
 export function sp(text, companionId = DEFAULT_COMPANION_ID) {
   if (typeof text !== 'string') return ''
   const c = getCompanionMeta(companionId)
-  const out = text
+  const out = applyPronouns(text, c.id)
     .replace(/\{Species\}/g, c.speciesLabel)
     .replace(/\{species\}/g, c.species)
     .replace(/\{Voice\}/g, c.voiceNoun.charAt(0).toUpperCase() + c.voiceNoun.slice(1))

@@ -104,3 +104,52 @@ export function shouldStartWalkWithDrawnAnim({ expectedAnim, currentDrawnAnim } 
   if (!ALLOWED_MOVEMENT_ANIMS.has(currentDrawnAnim)) return false
   return currentDrawnAnim === expectedAnim || ALLOWED_MOVEMENT_ANIMS.has(expectedAnim)
 }
+
+/**
+ * Runtime per-tick guard against sliding:
+ * Window translation is only allowed while currentDrawnAnim is a movement animation
+ * (walk, trot, run). If a higher-priority state took over the sprite (reminder, drag,
+ * fall, sleep, oneShot, pause), abort the tween immediately; otherwise recover the
+ * locomotion pose and hold translation until the movement strip is drawn.
+ */
+export function evaluateTranslatingGuard({
+  isTranslating = false,
+  currentDrawnAnim = 'idle',
+  isBlockedByHigherPriority = false,
+} = {}) {
+  if (!isTranslating) {
+    return { allowTranslate: true, action: 'ok' }
+  }
+  if (ALLOWED_MOVEMENT_ANIMS.has(currentDrawnAnim)) {
+    return { allowTranslate: true, action: 'ok' }
+  }
+  if (isBlockedByHigherPriority) {
+    return { allowTranslate: false, action: 'abort' }
+  }
+  return { allowTranslate: false, action: 'recover' }
+}
+
+/**
+ * Pure once-animation lifecycle state transition helper.
+ * Handles mid-animation hp <-> normal variant swaps (preserving & clamping frame index
+ * without skipping end completion) and re-requests of an already-completed once animation.
+ */
+export function computeOnceAnimSwapState({
+  currentIdx = 0,
+  newTotalFrames = 1,
+  isLoop = false,
+  prevAnim = 'idle',
+  nextAnim = 'idle',
+  isVariantSwap = false,
+  alreadyEnded = false,
+} = {}) {
+  const tf = Math.max(1, newTotalFrames || 1)
+  if (!isVariantSwap && (prevAnim !== nextAnim || (!isLoop && currentIdx >= tf - 1 && alreadyEnded))) {
+    return { nextIdx: 0, shouldRestartTimer: true, shouldNotifyEnd: false }
+  }
+  const clampedIdx = Math.max(0, Math.min(currentIdx, tf - 1))
+  if (!isLoop && clampedIdx >= tf - 1 && !alreadyEnded) {
+    return { nextIdx: clampedIdx, shouldRestartTimer: false, shouldNotifyEnd: true }
+  }
+  return { nextIdx: clampedIdx, shouldRestartTimer: false, shouldNotifyEnd: false }
+}

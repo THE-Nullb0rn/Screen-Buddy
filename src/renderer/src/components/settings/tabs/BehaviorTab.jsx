@@ -160,7 +160,7 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
           <Row
             icon={Eye}
             label="Eyes follow cursor"
-            hint="Her pupils follow your mouse. Uses a little extra CPU."
+            hint={companion.sp('{His} pupils follow your mouse. Uses a little extra CPU.')}
           >
             <Toggle
               checked={Boolean(settings.eyeTracking)}
@@ -187,7 +187,7 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
             <Row
               icon={RefreshCw}
               label="Follow frequency"
-              hint="How often she comes to visit your cursor"
+              hint={companion.sp('How often {she} comes to visit your cursor')}
             >
               <Select
                 value={settings.dogFollowFrequency || 'sometimes'}
@@ -266,7 +266,7 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
         <Row
           icon={Hand}
           label="Click to interact"
-          hint="Left click gives her a small reaction and feeds her when hungry"
+          hint={companion.sp('Left click gives {her} a small reaction and feeds {her} when hungry')}
         >
           <Toggle
             checked={settings.clickToInteract !== false}
@@ -278,7 +278,7 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
         <Row
           icon={Move}
           label="Drag behavior"
-          hint={companion.sp('Hold the right mouse button on the cat to move her')}
+          hint={companion.sp('Hold the right mouse button on the cat to move {her}')}
         >
           <Toggle
             checked={settings.dragBehavior !== false}
@@ -290,7 +290,7 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
         <Row
           icon={Mouse}
           label="Drag button"
-          hint="Mouse button that picks her up"
+          hint={companion.sp('Mouse button that picks {her} up')}
         >
           <Select
             value={settings.dragButton || 'right'}
@@ -464,7 +464,7 @@ export default function BehaviorTab({ settings, saveSettingsPatch, capabilities 
       </Card>
 
       <Card
-        title="When she's ignored"
+        title={companion.sp("When {she's} ignored")}
         subtitle="Shared alerts when a hunger or thirst card is unanswered."
         icon={Bell}
       >

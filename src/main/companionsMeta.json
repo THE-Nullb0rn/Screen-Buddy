@@ -5,10 +5,18 @@
   "COMPANIONS_META": {
     "cat": {
       "id": "cat",
-      "displayName": "Midnight Cat",
+      "aliases": ["cat", "blacky"],
+      "displayName": "Blacky",
       "description": "Default cozy pixel companion",
       "species": "cat",
       "speciesLabel": "Cat",
+      "pronouns": {
+        "subject": "she",
+        "object": "her",
+        "possessive": "her",
+        "possessivePronoun": "hers",
+        "reflexive": "herself"
+      },
       "voiceSound": "meow",
       "voiceNoun": "meow",
       "voicePlural": "meows",
@@ -72,10 +80,18 @@
     },
     "dog": {
       "id": "dog",
+      "aliases": ["dog"],
       "displayName": "Shih Tzu",
       "description": "Loyal black-and-white pup",
       "species": "dog",
       "speciesLabel": "Dog",
+      "pronouns": {
+        "subject": "he",
+        "object": "him",
+        "possessive": "his",
+        "possessivePronoun": "his",
+        "reflexive": "himself"
+      },
       "voiceSound": "bark",
       "voiceNoun": "bark",
       "voicePlural": "barks",

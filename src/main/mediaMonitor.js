@@ -23,16 +23,39 @@ const { spawn, execFile } = require('child_process')
 const RETRY_DELAY_MS = 5000
 // Periodic verification while playing on Linux so exited players don't leave playing=true
 const RECHECK_INTERVAL_MS = 10000
+// Safety-net reconcile interval (every 8s) so missed playerctl --follow events converge
+const RECONCILE_INTERVAL_MS = 8000
 
 let childProcess = null
 let retryTimer = null
 let statusRecheckTimer = null
 let statusRecheckInFlight = false
+let reconcileTimer = null
+let reconcileInFlight = false
 let callback = null
 let stopped = false
 
 // Last emitted state — used for deduplication
 let lastState = { playing: false, artist: '', title: '' }
+
+function formatMediaSummary(state) {
+  const s = state || { playing: false, artist: '', title: '' }
+  return `playing=${Boolean(s.playing)} artist="${s.artist || ''}" title="${s.title || ''}"`
+}
+
+function shouldReconcileMediaState(prevState, queriedState) {
+  const prev = prevState || { playing: false, artist: '', title: '' }
+  const next = {
+    playing: Boolean(queriedState?.playing),
+    artist: String(queriedState?.artist || ''),
+    title: String(queriedState?.title || ''),
+  }
+  const changed =
+    prev.playing !== next.playing ||
+    prev.artist !== next.artist ||
+    prev.title !== next.title
+  return { changed, nextState: next }
+}
 
 /**
  * Parse a single line of playerctl output.
@@ -132,11 +155,65 @@ function emitIfChanged(state) {
   callback(state)
 }
 
+function stopReconcileTimer() {
+  if (reconcileTimer) {
+    clearInterval(reconcileTimer)
+    reconcileTimer = null
+  }
+  reconcileInFlight = false
+}
+
+function runReconcileOnce() {
+  if (stopped || process.platform !== 'linux' || reconcileInFlight) return
+  reconcileInFlight = true
+  execFile('playerctl', ['-a', 'status'], { timeout: 3000 }, (statusErr, statusStdout) => {
+    if (stopped) {
+      reconcileInFlight = false
+      return
+    }
+    if (statusErr || !hasPlayingStatus(statusStdout)) {
+      reconcileInFlight = false
+      const { changed, nextState } = shouldReconcileMediaState(lastState, { playing: false, artist: '', title: '' })
+      if (changed) {
+        console.log(`[media] reconcile: ${formatMediaSummary(lastState)} -> ${formatMediaSummary(nextState)}`)
+        emitIfChanged(nextState)
+      }
+      return
+    }
+    execFile(
+      'playerctl',
+      ['metadata', '--format', '{{status}}||{{artist}}||{{title}}'],
+      { timeout: 3000 },
+      (metaErr, metaStdout) => {
+        reconcileInFlight = false
+        if (stopped) return
+        const parsed = !metaErr ? parseLine(String(metaStdout || '').split(/\r?\n/)[0] || '') : null
+        const queried = parsed && parsed.playing
+          ? parsed
+          : { playing: true, artist: lastState.artist || '', title: lastState.title || '' }
+        const { changed, nextState } = shouldReconcileMediaState(lastState, queried)
+        if (changed) {
+          console.log(`[media] reconcile: ${formatMediaSummary(lastState)} -> ${formatMediaSummary(nextState)}`)
+          emitIfChanged(nextState)
+        }
+      }
+    )
+  })
+}
+
+function startReconcileTimer() {
+  if (stopped || process.platform !== 'linux' || reconcileTimer) return
+  reconcileTimer = setInterval(runReconcileOnce, RECONCILE_INTERVAL_MS)
+  if (reconcileTimer.unref) {
+    reconcileTimer.unref()
+  }
+}
+
 /**
  * Spawn the playerctl child process and wire up event handlers.
  */
 function spawnPlayerctl() {
-  if (stopped) return
+  if (stopped || childProcess) return
 
   // Clear any pending retry
   if (retryTimer) {
@@ -203,9 +280,7 @@ function spawnPlayerctl() {
     childProcess = null
     if (stopped) return
 
-    if (code !== 0) {
-      console.log(`[media] playerctl exited with code ${code} — will retry in ${RETRY_DELAY_MS / 1000}s`)
-    }
+    console.log(`[media] playerctl exited code=${code}, restarting in ${RETRY_DELAY_MS}ms`)
     // Emit stopped state when playerctl exits
     emitIfChanged({ playing: false, artist: '', title: '' })
     scheduleRetry()
@@ -218,8 +293,7 @@ function spawnPlayerctl() {
  * Schedule a retry to re-spawn playerctl after a delay.
  */
 function scheduleRetry() {
-  if (stopped) return
-  if (retryTimer) return // Already scheduled
+  if (stopped || retryTimer || childProcess) return // Already scheduled or running
 
   retryTimer = setTimeout(() => {
     retryTimer = null
@@ -251,6 +325,7 @@ function start(cb) {
     return
   }
   spawnPlayerctl()
+  startReconcileTimer()
 }
 
 /**
@@ -270,6 +345,7 @@ function getStatus() {
 function stop() {
   stopped = true
   stopStatusRecheck()
+  stopReconcileTimer()
 
   if (process.platform === 'win32' && winHelper) {
     winHelper.stop()
@@ -296,4 +372,4 @@ function stop() {
   callback = null
 }
 
-module.exports = { start, stop, getStatus, parseLine, hasPlayingStatus }
+module.exports = { start, stop, getStatus, parseLine, hasPlayingStatus, shouldReconcileMediaState, formatMediaSummary }

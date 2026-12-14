@@ -225,6 +225,12 @@ class DevInputProvider extends TypingProvider {
              console.warn(`[DevInputProvider] Failed to spawn cat for ${devicePath}:`, err.message)
           })
 
+          catProc.on('close', (code) => {
+            if (!this._stopping) {
+              console.log(`[input] reader exited code=${code} device=${devicePath}`)
+            }
+          })
+
           // Save process reference to kill it later
           this._streams.push(catProc)
           console.log(`[DevInputProvider] Successfully spawned reader for ${devicePath}`)

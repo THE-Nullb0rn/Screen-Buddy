@@ -19,6 +19,7 @@ import { useReminders, REMINDER_STATE } from './hooks/useReminders'
 import { playSound, stopActiveSounds } from './soundManager'
 import { computeEffectivePauseState } from './pauseState'
 import { evaluateCardVisibility } from './priorityRules'
+import { createMediaSubscriber } from './mediaState'
 import {
   canShowStayPutCheckIn,
   formatStayPutCheckInMessage,
@@ -988,50 +989,54 @@ export default function App() {
   const nowPlayingTimerRef = useRef(null)
 
   useEffect(() => {
-    const offMedia = window.api.on('media:status', (rawStatus) => {
-      const status = rawStatus || { playing: false, artist: '', title: '' }
-      setMediaStatus(status)
+    const sub = createMediaSubscriber({
+      getMediaStatus: window.api.getMediaStatus,
+      subscribe: (cb) => window.api.on('media:status', cb),
+      onStatus: (status) => {
+        console.log(`[media] renderer got playing=${status.playing} artist=${status.artist} title=${status.title}`)
+        setMediaStatus(status)
 
-      if (!status.playing || !settingsRef.current?.mediaReaction || autoPausedRef.current) {
-        // Playback paused/stopped, mediaReaction disabled, or companion paused/locked — hide the popup and cancel any active timer
-        dismissNowPlaying()
-        return
-      }
-
-      // Only stable PLAYING events with usable metadata are considered for track changes
-      const title = (status.title || '').trim()
-      const artist = (status.artist || '').trim()
-      const hasUsableTrack = Boolean(title || artist)
-
-      if (!hasUsableTrack) {
-        return // Ignore transient empty metadata
-      }
-
-      const last = lastPlayingTrackRef.current
-      const isDifferentTrack = title !== last.title || artist !== last.artist
-
-      if (isDifferentTrack) {
-        // Track changed to a new track — update confirmed playing track
-        lastPlayingTrackRef.current = { artist, title }
-
-        // Show popup and set auto-hide timer if enabled
-        setNowPlayingVisible(true)
-        setNowPlayingExiting(false)
-        if (nowPlayingTimerRef.current) {
-          clearTimeout(nowPlayingTimerRef.current)
-          nowPlayingTimerRef.current = null
+        if (!status.playing || !settingsRef.current?.mediaReaction || autoPausedRef.current) {
+          // Playback paused/stopped, mediaReaction disabled, or companion paused/locked — hide the popup and cancel any active timer
+          dismissNowPlaying()
+          return
         }
-        if (settingsRef.current?.notificationAutoHide !== false) {
-          const dur = (settingsRef.current?.notificationDuration ?? 5) * 1000
-          nowPlayingTimerRef.current = setTimeout(() => {
-            dismissNowPlaying()
-          }, dur)
+
+        // Only stable PLAYING events with usable metadata are considered for track changes
+        const title = (status.title || '').trim()
+        const artist = (status.artist || '').trim()
+        const hasUsableTrack = Boolean(title || artist)
+
+        if (!hasUsableTrack) {
+          return // Ignore transient empty metadata
         }
-      }
+
+        const last = lastPlayingTrackRef.current
+        const isDifferentTrack = title !== last.title || artist !== last.artist
+
+        if (isDifferentTrack) {
+          // Track changed to a new track — update confirmed playing track
+          lastPlayingTrackRef.current = { artist, title }
+
+          // Show popup and set auto-hide timer if enabled
+          setNowPlayingVisible(true)
+          setNowPlayingExiting(false)
+          if (nowPlayingTimerRef.current) {
+            clearTimeout(nowPlayingTimerRef.current)
+            nowPlayingTimerRef.current = null
+          }
+          if (settingsRef.current?.notificationAutoHide !== false) {
+            const dur = (settingsRef.current?.notificationDuration ?? 5) * 1000
+            nowPlayingTimerRef.current = setTimeout(() => {
+              dismissNowPlaying()
+            }, dur)
+          }
+        }
+      },
     })
 
     return () => {
-      offMedia()
+      sub.dispose()
       if (nowPlayingTimerRef.current) {
         clearTimeout(nowPlayingTimerRef.current)
         nowPlayingTimerRef.current = null

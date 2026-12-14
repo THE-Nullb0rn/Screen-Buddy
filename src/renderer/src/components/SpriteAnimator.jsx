@@ -658,7 +658,7 @@ export function useSpriteAnimation({
       }
 
       const { totalFrames: tf, loop: isLoop, isStrip: sMode } = animRef.current
-      let idx = frameIndexRef.current
+      let idx = Math.min(frameIndexRef.current, Math.max(0, tf - 1))
       const isTwoFrameIdle = !sMode && (currentAnimationRef.current === 'idle' || currentAnimationRef.current === 'idle-old') && tf === 2
 
       const next = idx + 1
@@ -990,6 +990,7 @@ export default function SpriteAnimator({
   const lastShownAssetKeyRef = useRef(null)
 
   const [holdFallbackIdle, setHoldFallbackIdle] = useState(false)
+  const [playGeneration, setPlayGeneration] = useState(0)
   const holdExemptRef = useRef(holdExempt)
   holdExemptRef.current = holdExempt
   const onHoldTimeoutRef = useRef(onHoldTimeout)
@@ -1011,6 +1012,7 @@ export default function SpriteAnimator({
 
   useEffect(() => {
     setHoldFallbackIdle(false)
+    setPlayGeneration((g) => g + 1)
     holdWatchdogRef.current.cancel()
   }, [animation, companion.id])
 
@@ -1030,17 +1032,21 @@ export default function SpriteAnimator({
   const activeHeadphonesRef = useRef(activeHeadphones)
   activeHeadphonesRef.current = activeHeadphones
 
-  // On animation change, immediately adopt desiredHeadphones so the new animation resolves with it
+  // Adopt desiredHeadphones on animation change OR when desiredHeadphones changes while idle / stopped
   const prevAnimRef = useRef(animation)
-  let effectiveHeadphones = activeHeadphones
-  if (prevAnimRef.current !== animation) {
-    prevAnimRef.current = animation
-    effectiveHeadphones = desiredHeadphones
-    if (activeHeadphones !== desiredHeadphones) {
-      activeHeadphonesRef.current = desiredHeadphones
-      setActiveHeadphones(desiredHeadphones)
+  const isAnimPropSwitch = prevAnimRef.current !== animation
+  const effectiveHeadphones = isAnimPropSwitch ? desiredHeadphones : activeHeadphones
+  useEffect(() => {
+    if (prevAnimRef.current !== animation) {
+      prevAnimRef.current = animation
     }
-  }
+    if (activeHeadphonesRef.current !== desiredHeadphones) {
+      if (isAnimPropSwitch || !effectiveLoop || animation === 'idle' || animation === 'idle-old') {
+        activeHeadphonesRef.current = desiredHeadphones
+        setActiveHeadphones(desiredHeadphones)
+      }
+    }
+  }, [animation, desiredHeadphones, isAnimPropSwitch, effectiveLoop])
 
   const handleBoundary = useCallback(() => {
     if (activeHeadphonesRef.current !== desiredHeadphonesRef.current) {
@@ -1230,10 +1236,11 @@ export default function SpriteAnimator({
 
   const effectiveSpeed = catAnimationSpeed ?? animationSpeed ?? speed ?? 'normal'
   activeAnimNameRef.current = activeAsset.animName
-  // Keep frame index continuous when swapping between normal & headphones variants of the same animation.
+  // Keep frame index continuous when swapping between normal & headphones variants of the same animation,
+  // while bumping playGeneration on new animation requests so completed once-animations always restart.
   const animationFrameKey = activeAsset.isStrip
-    ? `${activeAsset.companionId || 'cat'}:${activeAsset.animName}`
-    : activeAsset.assetKey
+    ? `${activeAsset.companionId || 'cat'}:${activeAsset.animName}:${playGeneration}`
+    : `${activeAsset.assetKey}:${playGeneration}`
 
   const { currentFrame, cellWidth, cellHeight, columns } = useSpriteAnimation({
     animation: activeAsset.animName,
