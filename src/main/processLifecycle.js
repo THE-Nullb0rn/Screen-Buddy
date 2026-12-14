@@ -28,9 +28,20 @@ function createEpipeSafeHandler(onNonEpipe = null) {
   }
 }
 
+function resolveLinuxGpuConfig({ platform = process.platform, env = process.env } = {}) {
+  if (platform !== 'linux') {
+    return { hardwareAcceleration: true, reason: 'platform-default', useInProcessGpu: false }
+  }
+  if (env?.SCREEN_BUDDY_HWACCEL === '1') {
+    return { hardwareAcceleration: true, reason: 'env', useInProcessGpu: true }
+  }
+  return { hardwareAcceleration: false, reason: 'default', useInProcessGpu: false }
+}
+
 module.exports = {
   formatQuitLog,
   formatSignalLog,
   formatCrashLog,
   createEpipeSafeHandler,
+  resolveLinuxGpuConfig,
 }

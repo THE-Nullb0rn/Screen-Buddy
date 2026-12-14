@@ -12,7 +12,7 @@
 
 'use strict'
 
-const { formatQuitLog, formatSignalLog, formatCrashLog, createEpipeSafeHandler } = require('./processLifecycle')
+const { formatQuitLog, formatSignalLog, formatCrashLog, createEpipeSafeHandler, resolveLinuxGpuConfig } = require('./processLifecycle')
 
 const epipeGuard = createEpipeSafeHandler((err) => {
   console.error(formatCrashLog('stdioError', err?.stack || err))
@@ -188,10 +188,19 @@ if (process.platform === 'win32') {
   disableFeatures.push('CalculateNativeWinOcclusion')
 }
 
+const gpuConfig = resolveLinuxGpuConfig({ platform: process.platform, env: process.env })
+if (!gpuConfig.hardwareAcceleration) {
+  app.disableHardwareAcceleration()
+}
+console.log(`[gpu] hardwareAcceleration=${gpuConfig.hardwareAcceleration ? 'on' : 'off'} reason=${gpuConfig.reason}`)
+
+let selectedOzonePlatform = process.platform === 'win32' ? 'win32' : 'none'
 if (process.platform === 'linux') {
   // Required for proper rendering and portal shortcuts under Linux/Wayland compositors.
   enableFeatures.unshift('UseOzonePlatform', 'GlobalShortcutsPortal')
-  app.commandLine.appendSwitch('in-process-gpu')
+  if (gpuConfig.useInProcessGpu) {
+    app.commandLine.appendSwitch('in-process-gpu')
+  }
 
   // Platform selector:
   // 1. SCREEN_BUDDY_OZONE overrides ('x11' | 'wayland').
@@ -222,11 +231,13 @@ if (process.platform === 'linux') {
       ozonePlatform = 'wayland'
     }
   }
+  selectedOzonePlatform = ozonePlatform
   app.commandLine.appendSwitch('ozone-platform', ozonePlatform)
 
   // Allow transparent windows on Wayland
   app.commandLine.appendSwitch('enable-transparent-visuals')
 }
+console.log(`[gpu] ozone=${selectedOzonePlatform} electron=${process.versions?.electron || 'unknown'}`)
 
 app.commandLine.appendSwitch('enable-features', enableFeatures.join(','))
 app.commandLine.appendSwitch('disable-features', disableFeatures.join(','))
@@ -562,6 +573,11 @@ if (rendererOverride === 'swiftshader') {
 }
 // ─── App lifecycle ───────────────────────────────────────────────────────────
 app.whenReady().then(async () => {
+  try {
+    console.log(`[gpu] features=${JSON.stringify(app.getGPUFeatureStatus())}`)
+  } catch (err) {
+    console.warn('[gpu] getGPUFeatureStatus failed:', err.message)
+  }
   if (!gotLock || launchedWithQuit) return
   setupSignalHandlers()
   settings = loadSettings()
@@ -916,6 +932,16 @@ function startDevCpuLogging() {
 
   app.on('child-process-gone', (_event, details) => {
     console.error(formatCrashLog('child-process-gone', `type=${details?.type} reason=${details?.reason} exitCode=${details?.exitCode} name=${details?.name || ''}`))
+    if (details?.type === 'GPU') {
+      console.error(`[gpu] child-process-gone reason=${details?.reason} exitCode=${details?.exitCode}`)
+    }
+  })
+
+  let gpuInfoUpdateLogged = false
+  app.on('gpu-info-update', () => {
+    if (gpuInfoUpdateLogged) return
+    gpuInfoUpdateLogged = true
+    console.log('[gpu] info-update')
   })
 
   // Quit when all windows are closed (shouldn't normally happen for an overlay,

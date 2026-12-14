@@ -1141,3 +1141,25 @@ test('Task 2: processLifecycle quit/signal/crash loggers and EPIPE guard', () =>
   assert.equal(guard({ code: 'EIO' }), true)
   assert.equal(fatal.length, 1)
 })
+
+test('resolveLinuxGpuConfig disables hardware acceleration & in-process-gpu on Linux unless SCREEN_BUDDY_HWACCEL=1', () => {
+  const { resolveLinuxGpuConfig } = require('../src/main/processLifecycle.js')
+
+  assert.deepEqual(resolveLinuxGpuConfig({ platform: 'linux', env: {} }), {
+    hardwareAcceleration: false,
+    reason: 'default',
+    useInProcessGpu: false,
+  })
+
+  assert.deepEqual(resolveLinuxGpuConfig({ platform: 'linux', env: { SCREEN_BUDDY_HWACCEL: '1' } }), {
+    hardwareAcceleration: true,
+    reason: 'env',
+    useInProcessGpu: true,
+  })
+
+  assert.deepEqual(resolveLinuxGpuConfig({ platform: 'win32', env: {} }), {
+    hardwareAcceleration: true,
+    reason: 'platform-default',
+    useInProcessGpu: false,
+  })
+})
