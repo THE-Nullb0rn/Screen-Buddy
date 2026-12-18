@@ -272,6 +272,8 @@ let fullscreenReconcileTimer = null
 let hyprLockPollTimer = null
 let hyprLockPollInFlight = false
 let hyprLockErrorLogged = false
+let hyprDriftSinceMs = null
+let lastWalkActive = false
 let clearPendingMoveQueueFn = null
 let recoverDragOnUnparkFn = null
 let isShuttingDown = false
@@ -978,6 +980,7 @@ app.on('will-quit', () => {
 
   try {
     stopCallCursorWatch()
+    stopLiveCursorStream()
   } catch (err) {
     console.warn('[cleanup] stopCallCursorWatch error:', err.message)
   }
@@ -1694,11 +1697,12 @@ function removeChatHotkeyFallback() {
 
 // ─── Call cat hotkey (CTRL+ALT+C via Hyprland control file / globalShortcut) ─
 
-const CALL_CANCEL_MOVE_PX = 60
 const CALL_WATCH_INTERVAL_MS = 100
-const HYPR_CALL_WATCH_INTERVAL_MS = 125
+const HYPR_CALL_WATCH_INTERVAL_MS = 100
 let callWatchSeq = 0
 let activeCallWatch = null
+let liveCursorWatchActive = false
+let liveCursorWatchTimer = null
 let debugCursorOverride = null
 
 function isValidCursorPoint(pt) {
@@ -1712,16 +1716,16 @@ function isValidCursorPoint(pt) {
 
 async function readCurrentCursorPoint() {
   if (process.env.SCREEN_BUDDY_DEBUG === '1' && debugCursorOverride) {
-    return { ...debugCursorOverride }
+    return { ...debugCursorOverride, source: 'debug', timestamp: Date.now() }
   }
   if (process.env.HYPRLAND_INSTANCE_SIGNATURE) {
     if (
       eyeTrackingTimer &&
       lastKnownCursorX != null &&
       lastKnownCursorY != null &&
-      Date.now() - lastEyeCursorSampleTime < 250
+      Date.now() - lastEyeCursorSampleTime < 100
     ) {
-      return { x: lastKnownCursorX, y: lastKnownCursorY }
+      return { x: lastKnownCursorX, y: lastKnownCursorY, source: 'hyprctl_cached', timestamp: lastEyeCursorSampleTime }
     }
     try {
       hyprctlSpawnCount++
@@ -1729,15 +1733,60 @@ async function readCurrentCursorPoint() {
       const trimmed = (stdout || '').trim()
       if (trimmed.startsWith('{')) {
         const parsed = JSON.parse(trimmed)
-        return { x: parsed.x, y: parsed.y }
+        return { x: parsed.x, y: parsed.y, source: 'hyprctl', timestamp: Date.now() }
       }
       const parts = trimmed.split(/[\s,]+/).map(Number)
-      return { x: parts[0] || 0, y: parts[1] || 0 }
+      return { x: parts[0] || 0, y: parts[1] || 0, source: 'hyprctl', timestamp: Date.now() }
     } catch (_e) {
-      return electronScreen.getCursorScreenPoint()
+      const pt = electronScreen.getCursorScreenPoint()
+      return { ...pt, source: 'screen', timestamp: Date.now() }
     }
   }
-  return electronScreen.getCursorScreenPoint()
+  const pt = electronScreen.getCursorScreenPoint()
+  return { ...pt, source: 'screen', timestamp: Date.now() }
+}
+
+function stopLiveCursorStream() {
+  liveCursorWatchActive = false
+  if (liveCursorWatchTimer) {
+    clearTimeout(liveCursorWatchTimer)
+    liveCursorWatchTimer = null
+  }
+}
+
+function ensureLiveCursorStream() {
+  if (liveCursorWatchTimer || (!activeCallWatch && !liveCursorWatchActive)) return
+  const intervalMs = process.env.HYPRLAND_INSTANCE_SIGNATURE
+    ? HYPR_CALL_WATCH_INTERVAL_MS
+    : CALL_WATCH_INTERVAL_MS
+
+  const tick = async () => {
+    liveCursorWatchTimer = null
+    if ((!activeCallWatch && !liveCursorWatchActive) || isShuttingDown || effectivePauseState() || !mainWindow || mainWindow.isDestroyed()) {
+      return
+    }
+    try {
+      const pt = await readCurrentCursorPoint()
+      if ((!activeCallWatch && !liveCursorWatchActive) || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) {
+        return
+      }
+      if (Number.isFinite(pt?.x) && Number.isFinite(pt?.y)) {
+        mainWindow.webContents.send('mascot:cursor-live', {
+          x: pt.x,
+          y: pt.y,
+          source: pt.source || 'screen',
+          timestamp: pt.timestamp || Date.now(),
+        })
+      }
+    } catch (_) {
+      /* ignore transient cursor query errors */
+    }
+    if ((activeCallWatch || liveCursorWatchActive) && !isShuttingDown) {
+      liveCursorWatchTimer = setTimeout(tick, intervalMs)
+    }
+  }
+
+  liveCursorWatchTimer = setTimeout(tick, intervalMs)
 }
 
 function stopCallCursorWatch() {
@@ -1745,13 +1794,11 @@ function stopCallCursorWatch() {
   if (activeCallWatch.timer) clearTimeout(activeCallWatch.timer)
   if (activeCallWatch.safetyTimer) clearTimeout(activeCallWatch.safetyTimer)
   activeCallWatch = null
+  if (!liveCursorWatchActive) stopLiveCursorStream()
 }
 
 function startCallCursorWatch(callId, anchorX, anchorY) {
   stopCallCursorWatch()
-  const intervalMs = process.env.HYPRLAND_INSTANCE_SIGNATURE
-    ? HYPR_CALL_WATCH_INTERVAL_MS
-    : CALL_WATCH_INTERVAL_MS
   const watch = {
     callId,
     anchorX,
@@ -1759,40 +1806,10 @@ function startCallCursorWatch(callId, anchorX, anchorY) {
     timer: null,
     safetyTimer: setTimeout(() => {
       if (activeCallWatch?.callId === callId) stopCallCursorWatch()
-    }, 30000),
+    }, 25000),
   }
   activeCallWatch = watch
-
-  const tick = async () => {
-    if (!activeCallWatch || activeCallWatch.callId !== callId) return
-    if (isShuttingDown || effectivePauseState() || !mainWindow || mainWindow.isDestroyed()) {
-      stopCallCursorWatch()
-      return
-    }
-    try {
-      const pt = await readCurrentCursorPoint()
-      if (!activeCallWatch || activeCallWatch.callId !== callId) return
-      if (isValidCursorPoint(pt)) {
-        const movedPx = Math.hypot(pt.x - watch.anchorX, pt.y - watch.anchorY)
-        if (movedPx > CALL_CANCEL_MOVE_PX) {
-          const roundedMove = Math.round(movedPx)
-          stopCallCursorWatch()
-          console.log(`[call] cancelled: cursor moved ${roundedMove}px`)
-          if (!mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
-            mainWindow.webContents.send('mascot:call-cancel', { callId, movedPx: roundedMove })
-          }
-          return
-        }
-      }
-    } catch (_) {
-      /* ignore transient cursor query errors */
-    }
-    if (activeCallWatch && activeCallWatch.callId === callId) {
-      watch.timer = setTimeout(tick, intervalMs)
-    }
-  }
-
-  watch.timer = setTimeout(tick, intervalMs)
+  ensureLiveCursorStream()
 }
 
 async function triggerCallCat() {
@@ -1815,8 +1832,14 @@ async function triggerCallCat() {
     const cursorY = pt.y
     const callId = ++callWatchSeq
     startCallCursorWatch(callId, cursorX, cursorY)
-    console.log(`[main] Call cat triggered at cursor (${cursorX}, ${cursorY})`)
-    mainWindow.webContents.send('mascot:call', { callId, cursorX, cursorY })
+    console.log(`[main] Call cat triggered at cursor (${cursorX}, ${cursorY}) source=${pt.source || 'screen'}`)
+    mainWindow.webContents.send('mascot:call', {
+      callId,
+      cursorX,
+      cursorY,
+      source: pt.source || 'screen',
+      timestamp: pt.timestamp || Date.now(),
+    })
   } catch (err) {
     console.warn('[main] Call cat failed:', err.message)
   }
@@ -3275,6 +3298,9 @@ function createOverlayWindow() {
         message.startsWith('[sprite-test]') ||
         message.startsWith('[sprite-hold]') ||
         message.startsWith('[media]') ||
+        message.startsWith('[invariant]') ||
+        message.startsWith('[follow]') ||
+        message.startsWith('[cursor]') ||
         message.startsWith('[idle]'))
     ) {
       console.log(message)
@@ -4856,6 +4882,7 @@ function registerIpcHandlers() {
 
   ipcMain.on('mascot:walk-state', (_event, payload) => {
     const nowMs = Date.now()
+    lastWalkActive = Boolean(payload?.walking)
     moveWatchdog.recordRendererWalkState({
       x: payload?.x,
       y: payload?.y,
@@ -5125,6 +5152,26 @@ function registerIpcHandlers() {
                 w: client.size[0],
                 h: client.size[1],
               }
+              const ownerPos = overlayPositionOwner.getPosition()
+              const expectedWinX = ownerPos ? Math.round(ownerPos.x - NORMAL_CAT_CX) : lastKnownCatWinX
+              if (
+                lastWalkActive &&
+                expectedWinX !== null &&
+                Number.isFinite(expectedWinX) &&
+                Math.abs(cachedCatBounds.x - expectedWinX) > 40
+              ) {
+                if (!hyprDriftSinceMs) hyprDriftSinceMs = now
+                if (now - hyprDriftSinceMs > 400) {
+                  console.warn(
+                    `[invariant] I5 violated: hyprX=${cachedCatBounds.x} expectedX=${expectedWinX} diff=${Math.round(cachedCatBounds.x - expectedWinX)} drift_ms=${Math.round(now - hyprDriftSinceMs)} action=resync`
+                  )
+                  hyprDriftSinceMs = null
+                  const resyncY = ownerPos ? Math.round(ownerPos.y - NORMAL_CAT_CY) : (lastKnownCatWinY ?? cachedCatBounds.y)
+                  execFileAsync('hyprctl', ['dispatch', 'movewindowpixel', `exact ${expectedWinX} ${resyncY},${HYPR_TITLE_MATCH}`]).catch(() => {})
+                }
+              } else {
+                hyprDriftSinceMs = null
+              }
             }
           }
 
@@ -5260,6 +5307,15 @@ function registerIpcHandlers() {
       stopCallCursorWatch()
     } else if (activeCallWatch && activeCallWatch.callId !== activeCallId) {
       stopCallCursorWatch()
+    }
+  })
+
+  ipcMain.on('mascot:cursor-watch', (_event, active) => {
+    liveCursorWatchActive = Boolean(active)
+    if (liveCursorWatchActive) {
+      ensureLiveCursorStream()
+    } else if (!activeCallWatch) {
+      stopLiveCursorStream()
     }
   })
 

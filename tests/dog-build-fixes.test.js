@@ -124,15 +124,15 @@ test('dogBehavior: follow state machine cooldowns, start conditions, retarget/gi
   assert.equal(startRes.targetX, 980)
   assert.equal(sm.getState().phase, 'APPROACH')
 
-  // Retarget up to 2 times
+  // Live same-side tracking updates target smoothly without restarting tween (retarget_live)
   const rt1 = sm.step({ nowMs: 33000, cursorX: 1400, dogX: 500, isMoving: true })
-  assert.equal(rt1.action, 'retarget')
+  assert.equal(rt1.action, 'retarget_live')
   assert.equal(rt1.targetX, 1280)
   const rt2 = sm.step({ nowMs: 34000, cursorX: 1700, dogX: 700, isMoving: true })
-  assert.equal(rt2.action, 'retarget')
+  assert.equal(rt2.action, 'retarget_live')
   assert.equal(rt2.targetX, 1580)
-  const rt3 = sm.step({ nowMs: 35000, cursorX: 900, dogX: 800, isMoving: true })
-  assert.equal(rt3.action, 'none', 'Should retarget at most 2 times')
+  const rt3 = sm.step({ nowMs: 35000, cursorX: 1705, dogX: 800, isMoving: true })
+  assert.equal(rt3.action, 'none', 'Small same-side shift under 12px should not retarget')
 
   // Arrive at target
   const arr = sm.step({ nowMs: 36000, cursorX: 1700, dogX: 1580, isMoving: false })

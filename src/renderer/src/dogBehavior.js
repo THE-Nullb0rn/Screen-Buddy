@@ -36,6 +36,40 @@ export const FOLLOW_HEADTILT_COOLDOWN_MS = 8000
 export const FOLLOW_INITIAL_COOLDOWN_MIN_MS = 30000
 export const FOLLOW_INITIAL_COOLDOWN_MAX_MS = 90000
 
+// ── Follow-Cursor Live Tracking & Opposite-Side Flip Constants ───────────────
+export const FOLLOW_REVERSE_CHANCE = 0.6 // probability dog turns around to keep following on opposite side
+export const FOLLOW_FLIP_MIN_DIST_PX = 120 // min cursor distance on opposite side before rolling
+export const FOLLOW_FLIP_COOLDOWN_MS = 1500 // min ms between opposite-side flip rolls
+export const FOLLOW_RETARGET_THROTTLE_MS = 100 // throttle live same-side cursor tracking updates
+export const CURSOR_RUN_MAX_MS = 20000 // safety cap so a continuously moving cursor cannot chase forever
+export const CURSOR_SAMPLE_INTERVAL_MS = 100 // 10 Hz cursor sample interval during active cursor-directed runs
+
+/**
+ * Pure decision helper when the cursor crosses to the opposite side of a running dog.
+ * Returns 'follow', 'stop', or 'ignore'.
+ */
+export function decideCursorFlip({
+  dogCenterX,
+  cursorX,
+  runDirection = 1,
+  now = Date.now(),
+  lastRollAt = 0,
+  rng = Math.random,
+  onRoll = null,
+} = {}) {
+  if (!Number.isFinite(dogCenterX) || !Number.isFinite(cursorX)) return 'ignore'
+  const dirSign = runDirection === 'left' ? -1 : (runDirection === 'right' ? 1 : (runDirection >= 0 ? 1 : -1))
+  const delta = cursorX - dogCenterX
+  if (delta === 0 || Math.sign(delta) === dirSign) return 'ignore'
+  if (Math.abs(delta) < FOLLOW_FLIP_MIN_DIST_PX) return 'ignore'
+  if (now - lastRollAt < FOLLOW_FLIP_COOLDOWN_MS) return 'ignore'
+
+  const roll = typeof rng === 'function' ? rng() : Math.random()
+  const outcome = roll < FOLLOW_REVERSE_CHANCE ? 'follow' : 'stop'
+  onRoll?.({ roll, chance: FOLLOW_REVERSE_CHANCE, outcome })
+  return outcome
+}
+
 export const FOLLOW_FREQUENCY_RANGES = {
   often: [45 * 1000, 90 * 1000],
   sometimes: [3 * 60 * 1000, 6 * 60 * 1000],
@@ -93,6 +127,8 @@ export function createFollowStateMachine({
     arrivedAtMs: 0,
     lingerDurationMs: 0,
     lastHeadTiltAtMs: 0,
+    lastFlipRollAtMs: -Infinity,
+    lastRetargetAtMs: 0,
   }
 
   function getState() {
@@ -130,6 +166,7 @@ export function createFollowStateMachine({
     state.targetX = null
     state.retargets = 0
     state.approachStartedAtMs = 0
+    state.lastRetargetAtMs = 0
     state.cooldownUntilMs = curNow + getFollowCooldownMs({
       frequency: state.frequency,
       isInitial: false,
@@ -199,6 +236,7 @@ export function createFollowStateMachine({
       const anim = dist > FOLLOW_RUN_DIST_PX ? 'run' : 'walk'
       state.phase = 'APPROACH'
       state.approachStartedAtMs = curNow
+      state.lastRetargetAtMs = curNow
       state.targetX = targetX
       state.retargets = 0
       return {
@@ -229,16 +267,55 @@ export function createFollowStateMachine({
         return { action: 'arrive', phase: state.phase, anim: 'sitwag' }
       }
 
-      if (Number.isFinite(cursorX) && Number.isFinite(dogX) && state.targetX !== null && state.retargets < FOLLOW_MAX_RETARGETS) {
+      if (Number.isFinite(cursorX) && Number.isFinite(dogX) && state.targetX !== null) {
         const nextTarget = computeStopTarget(cursorX, dogX, minX, maxX)
-        if (Math.abs(nextTarget - state.targetX) >= FOLLOW_RETARGET_MIN_SHIFT_PX) {
-          state.retargets += 1
+        const runDirection = state.targetX >= dogX ? 1 : -1
+        let rollInfo = null
+        const flipOutcome = decideCursorFlip({
+          dogCenterX: dogX,
+          cursorX,
+          runDirection,
+          now: curNow,
+          lastRollAt: state.lastFlipRollAtMs,
+          rng: stepRand,
+          onRoll: (info) => { rollInfo = info },
+        })
+        if (flipOutcome === 'follow') {
+          state.lastFlipRollAtMs = curNow
+          state.lastRetargetAtMs = curNow
           state.targetX = nextTarget
           const dist = Math.abs(cursorX - dogX)
           return {
             action: 'retarget',
             phase: state.phase,
-            anim: dist > FOLLOW_RUN_DIST_PX ? 'run' : 'walk',
+            anim: dist > FOLLOW_RUN_DIST_PX ? 'run' : 'trot',
+            targetX: nextTarget,
+            flipped: nextTarget < dogX,
+            flipOutcome: 'follow',
+            roll: rollInfo?.roll ?? null,
+          }
+        }
+        if (flipOutcome === 'stop') {
+          state.lastFlipRollAtMs = curNow
+          enterCooldown(curNow, stepRand)
+          return {
+            action: 'stop_decel',
+            phase: state.phase,
+            flipOutcome: 'stop',
+            roll: rollInfo?.roll ?? null,
+          }
+        }
+
+        // Same-side live cursor tracking (throttled, no tween restart)
+        if (
+          curNow - state.lastRetargetAtMs >= FOLLOW_RETARGET_THROTTLE_MS &&
+          Math.abs(nextTarget - state.targetX) >= 12
+        ) {
+          state.lastRetargetAtMs = curNow
+          state.targetX = nextTarget
+          return {
+            action: 'retarget_live',
+            phase: state.phase,
             targetX: nextTarget,
             flipped: nextTarget < dogX,
           }
