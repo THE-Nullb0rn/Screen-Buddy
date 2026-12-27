@@ -133,7 +133,7 @@
         "tailFlick": false,
         "pounceAtCursor": false,
         "eyeShift": false,
-        "heelFollow": true,
+        "heelFollow": false,
         "zoomies": true,
         "playBow": true,
         "headTilt": true,

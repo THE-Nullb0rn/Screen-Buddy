@@ -122,7 +122,7 @@ test('settings: companion defaults to cat, migrates legacy files, and validates 
     const settingsMod = require('../src/main/settings.js')
 
     assert.equal(settingsMod.DEFAULT_SETTINGS.companion, 'cat')
-    assert.equal(settingsMod.DEFAULT_SETTINGS.dogFollowCursor, true)
+    assert.equal(settingsMod.DEFAULT_SETTINGS.dogFollowCursor, undefined)
     assert.equal(settingsMod.DEFAULT_SETTINGS.dogZoomies, true)
 
     const loaded = settingsMod.loadSettings()

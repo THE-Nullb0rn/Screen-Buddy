@@ -3,6 +3,39 @@
 const { isSentinelOrInvalidPosition } = require('./displayGeometry')
 
 const TELEPORT_THRESHOLD_PX = 120
+const TELEPORT_MARGIN_PX = 12
+const MIN_TELEPORT_DT_MS = 16
+const FALL_GRAVITY_ACCEL_PX_S2 = 3000
+const FALL_MAX_SPEED_PX_S = 1800
+
+function getMaxSpeedPxPerSec(speedClass = 'walk') {
+  switch (speedClass) {
+    case 'zoomies':
+      return 320
+    case 'run':
+      return 190
+    case 'trot':
+      return 145
+    case 'fall':
+      return FALL_MAX_SPEED_PX_S
+    case 'drag':
+      return 5000
+    case 'walk':
+    default:
+      return 125
+  }
+}
+
+function normalizePositionSrc(source = '') {
+  if (source === 'fall' || source === 'gravity_fall' || source === 'drop_fall') return 'fall'
+  if (source.startsWith('window:move') || source === 'flushMove') return 'tween'
+  if (source === 'resync' || source === 'watchdog-resync') return 'resync'
+  if (source === 'follow') return 'follow'
+  if (source.startsWith('window:mode') || source === 'drag-end') return 'drag-end'
+  if (source === 'clamp') return 'clamp'
+  if (source.startsWith('display') || source.startsWith('restore:')) return 'display-change'
+  return 'other'
+}
 
 /**
  * Single authoritative owner for the overlay window's logical position.
@@ -14,6 +47,7 @@ function createPositionOwner({
   persistPosition = null,
   onTeleportLog = null,
   onParkLog = null,
+  onForeignDragWriteLog = null,
   persistThrottleMs = 500,
 } = {}) {
   let current = {
@@ -27,6 +61,8 @@ function createPositionOwner({
   let lastPersistAtMs = 0
   let lastPersistedX = null
   let lastPersistedY = null
+  let dragActive = false
+  let recentNonDragWrites = []
 
   function getCurrent() {
     if (current.x === null || current.y === null) return null
@@ -53,6 +89,7 @@ function createPositionOwner({
     if (guard.invalid) return { ok: false, reason: guard.reason }
     const rx = Math.round(x)
     const ry = Math.round(y)
+
     current = { x: rx, y: ry, source, updatedAtMs: nowMs }
     lastPersistedX = rx
     lastPersistedY = ry
@@ -63,7 +100,7 @@ function createPositionOwner({
   function setPosition(
     x,
     y,
-    source = 'unknown',
+    source,
     {
       isDragging = false,
       isFalling = false,
@@ -72,9 +109,13 @@ function createPositionOwner({
       throttledPersist = false,
       skipApply = false,
       reason = '',
+      speedClass = 'walk',
       nowMs = Date.now(),
     } = {}
   ) {
+    if (!source || typeof source !== 'string') {
+      throw new Error('[positionOwner] setPosition requires a mandatory src string')
+    }
     const guard = isSentinelOrInvalidPosition(x, y)
     if (guard.invalid) {
       return { ok: false, reason: guard.reason }
@@ -83,20 +124,50 @@ function createPositionOwner({
     const ry = Math.round(y)
 
     if (current.x !== null && current.y !== null && !isDragging && !force) {
+      const rawDt = Math.max(0, nowMs - current.updatedAtMs)
+      const effectiveDtSec = Math.max(MIN_TELEPORT_DT_MS, rawDt) / 1000
       const dx = Math.abs(rx - current.x)
-      const dist = Math.hypot(rx - current.x, ry - current.y)
-      const isTeleportJump = dx > TELEPORT_THRESHOLD_PX || (!isFalling && dist > TELEPORT_THRESHOLD_PX)
-      if (isTeleportJump) {
-        const dt = Math.max(0, nowMs - current.updatedAtMs)
-        onTeleportLog?.({
-          src: source,
-          fromX: current.x,
-          fromY: current.y,
-          toX: rx,
-          toY: ry,
-          dt,
-          reason: reason || source,
-        })
+      const dy = Math.abs(ry - current.y)
+      const dist = Math.hypot(dx, dy)
+      const srcTag = isFalling ? 'fall' : normalizePositionSrc(source)
+      const effectiveSpeedClass = srcTag === 'fall' ? 'fall' : speedClass
+      if (srcTag === 'fall') {
+        const allowedY = FALL_MAX_SPEED_PX_S * effectiveDtSec + 0.5 * FALL_GRAVITY_ACCEL_PX_S2 * effectiveDtSec * effectiveDtSec + TELEPORT_MARGIN_PX
+        if (dx > TELEPORT_MARGIN_PX || dy > allowedY) {
+          onTeleportLog?.({
+            src: 'fall',
+            fromX: current.x,
+            fromY: current.y,
+            toX: rx,
+            toY: ry,
+            dt: rawDt,
+            speedClass: 'fall',
+            reason: reason || source,
+          })
+        }
+      } else if (srcTag !== 'drag-end') {
+        const maxAllowed = getMaxSpeedPxPerSec(effectiveSpeedClass) * effectiveDtSec + TELEPORT_MARGIN_PX
+        if (dist > maxAllowed) {
+          onTeleportLog?.({
+            src: srcTag,
+            fromX: current.x,
+            fromY: current.y,
+            toX: rx,
+            toY: ry,
+            dt: rawDt,
+            speedClass: effectiveSpeedClass,
+            reason: reason || source,
+          })
+        }
+      }
+    }
+
+    if (!isDragging && !String(source).startsWith('window:mode') && source !== 'drag-end') {
+      if (dragActive) {
+        onForeignDragWriteLog?.({ src: source, phase: 'during_drag', x: rx, y: ry })
+      } else {
+        recentNonDragWrites.push({ src: source, atMs: nowMs, x: rx, y: ry })
+        if (recentNonDragWrites.length > 10) recentNonDragWrites.shift()
       }
     }
 
@@ -150,6 +221,21 @@ function createPositionOwner({
     return restorePos
   }
 
+  function beginDragSession(nowMs = Date.now()) {
+    dragActive = true
+    const cutoff = nowMs - 200
+    for (const w of recentNonDragWrites) {
+      if (w.atMs >= cutoff) {
+        onForeignDragWriteLog?.({ src: w.src, phase: 'pre_drag_200ms', x: w.x, y: w.y })
+      }
+    }
+    recentNonDragWrites = []
+  }
+
+  function endDragSession() {
+    dragActive = false
+  }
+
   return {
     getCurrent,
     isParkedState,
@@ -158,6 +244,8 @@ function createPositionOwner({
     restorePersistedIfFresh,
     beginPark,
     endPark,
+    beginDragSession,
+    endDragSession,
   }
 }
 

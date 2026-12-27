@@ -12,6 +12,7 @@ export const RUN_SPEED_MAX_PX_S = 320
 export const WALK_PX_PER_CYCLE = 111
 export const RUN_PX_PER_CYCLE = 219
 export const WALK_END_EASE_MS = 250
+export const CALL_STOP_EASE_MS = 700
 export const DOG_ACCEL_MS = 250
 export const DOG_DECEL_MS = 300
 

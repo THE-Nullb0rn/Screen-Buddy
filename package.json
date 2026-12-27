@@ -2,7 +2,7 @@
   "name": "screen-buddy",
   "desktopName": "screen-buddy.desktop",
   "version": "0.2.1",
-  "description": "A desktop cat companion for self-care reminders",
+  "description": "Your desktop companion for self-care reminders",
   "main": "dist-electron/main.js",
   "repository": {
     "type": "git",

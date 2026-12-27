@@ -46,6 +46,102 @@ export const DEFER_WHILE_MOVING_SOURCES = new Set([
 export const I2_WALK_IN_PLACE_GRACE_MS = 250
 export const I5_HYPR_DRIFT_MAX_PX = 40
 export const I5_HYPR_DRIFT_MAX_MS = 400
+export const TELEPORT_MARGIN_PX = 12
+export const MIN_TELEPORT_DT_MS = 16
+export const FALL_GRAVITY_ACCEL_PX_S2 = 3000
+export const FALL_MAX_SPEED_PX_S = 1800
+
+export const POSITION_SET_SOURCES = new Set([
+  'tween',
+  'resync',
+  'follow',
+  'drag-end',
+  'fall',
+  'clamp',
+  'display-change',
+  'other',
+])
+
+export function getMaxSpeedForClass(speedClass = 'walk') {
+  switch (speedClass) {
+    case 'zoomies':
+      return 320
+    case 'run':
+      return 190
+    case 'trot':
+      return 145
+    case 'fall':
+      return FALL_MAX_SPEED_PX_S
+    case 'drag':
+      return 5000
+    case 'walk':
+    default:
+      return 125
+  }
+}
+
+/**
+ * Permanent teleport detector invariant:
+ * Compares each applied window position against the previous applied position and elapsed time.
+ * Uses a minimum dt of 16 ms so 0-2 ms IPC gaps cannot cause false alarms.
+ * Fall steps (src === 'fall') are checked against gravity physics vertically and strict horizontal bounds.
+ * `src` is mandatory on every position-set call.
+ */
+export function checkTeleportInvariant({
+  prevX,
+  prevY,
+  nextX,
+  nextY,
+  dtMs = 16,
+  src,
+  speedClass = 'walk',
+} = {}) {
+  if (!src || typeof src !== 'string') {
+    throw new Error('[invariant] position-set call missing mandatory src')
+  }
+  const normalizedSrc = POSITION_SET_SOURCES.has(src) ? src : 'other'
+  if (!Number.isFinite(prevX) || !Number.isFinite(prevY) || !Number.isFinite(nextX) || !Number.isFinite(nextY)) {
+    return null
+  }
+  if (normalizedSrc === 'drag-end' || speedClass === 'drag') {
+    return null
+  }
+  const effectiveDtMs = Math.max(MIN_TELEPORT_DT_MS, Number.isFinite(dtMs) ? dtMs : MIN_TELEPORT_DT_MS)
+  const elapsedSec = effectiveDtMs / 1000
+  const dx = Math.abs(nextX - prevX)
+  const dy = Math.abs(nextY - prevY)
+  const dist = Math.hypot(dx, dy)
+
+  let isTeleport = false
+  let allowed = 0
+  if (normalizedSrc === 'fall' || speedClass === 'fall') {
+    const allowedY = FALL_MAX_SPEED_PX_S * elapsedSec + 0.5 * FALL_GRAVITY_ACCEL_PX_S2 * elapsedSec * elapsedSec + TELEPORT_MARGIN_PX
+    const allowedX = TELEPORT_MARGIN_PX
+    allowed = allowedY
+    isTeleport = dx > allowedX || dy > allowedY
+  } else {
+    const maxSpeed = getMaxSpeedForClass(speedClass)
+    allowed = maxSpeed * elapsedSec + TELEPORT_MARGIN_PX
+    isTeleport = dist > allowed
+  }
+
+  if (isTeleport) {
+    return {
+      invariant: 'TELEPORT',
+      src: normalizedSrc,
+      fromX: Math.round(prevX),
+      fromY: Math.round(prevY),
+      toX: Math.round(nextX),
+      toY: Math.round(nextY),
+      dtMs: Math.round(Math.max(0, dtMs)),
+      speedClass: normalizedSrc === 'fall' ? 'fall' : speedClass,
+      dist: Math.round(dist),
+      allowed: Math.round(allowed),
+      line: `[invariant] TELEPORT from=(${Math.round(prevX)},${Math.round(prevY)}) to=(${Math.round(nextX)},${Math.round(nextY)}) dt=${Math.round(Math.max(0, dtMs))}ms src=${normalizedSrc} speedClass=${normalizedSrc === 'fall' ? 'fall' : speedClass}`,
+    }
+  }
+  return null
+}
 
 /**
  * Invariant I6: single central gate when a non-movement animation is requested
@@ -185,10 +281,39 @@ export function createMovementInvariantModel({ legacyMode = false } = {}) {
     walkDrawnSinceMs: null,
     pendingUnloggedEnd: false,
     x: 400,
+    y: 940,
     hyprReportedX: 400,
     lastRenderedX: 400,
     hyprDriftSinceMs: null,
     segmentEndCount: 0,
+    lastAppliedX: 400,
+    lastAppliedY: 940,
+    lastAppliedAtMs: 1000,
+    lastAppliedSrc: 'other',
+    pendingDelayedDispatch: null,
+    teleportLog: null,
+  }
+
+  function applyWindowPosition(nextX, nextY, src, speedClass = 'walk') {
+    if (!src) throw new Error('applyWindowPosition requires mandatory src')
+    const dtMs = Math.max(0, nowMs - state.lastAppliedAtMs)
+    const tp = checkTeleportInvariant({
+      prevX: state.lastAppliedX,
+      prevY: state.lastAppliedY,
+      nextX,
+      nextY,
+      dtMs,
+      src,
+      speedClass,
+    })
+    state.lastAppliedX = nextX
+    state.lastAppliedY = nextY
+    state.lastAppliedAtMs = nowMs
+    state.lastAppliedSrc = src
+    if (tp && !state.teleportLog) {
+      state.teleportLog = tp
+    }
+    return tp
   }
 
   function syncDrawnAnim() {
@@ -282,7 +407,11 @@ export function createMovementInvariantModel({ legacyMode = false } = {}) {
       startX: state.x,
       targetX,
       lastRenderedX: state.x,
+      startTime: nowMs,
+      duration: Math.max(400, (Math.abs(targetX - state.x) / (anim === 'run' ? 130 : anim === 'trot' ? 107 : 85)) * 1000),
       speed: anim === 'run' ? 130 : anim === 'trot' ? 107 : 85,
+      legacyRetargeted: false,
+      lastMoveSrc: kind === 'follow' ? 'follow' : 'tween',
     }
     state.lastRenderedX = state.x
     syncDrawnAnim()
@@ -293,25 +422,51 @@ export function createMovementInvariantModel({ legacyMode = false } = {}) {
     nowMs += dt
 
     if (state.isTranslating && state.tween) {
-      const dir = state.tween.targetX >= state.x ? 1 : -1
-      const step = Math.min(Math.abs(state.tween.targetX - state.x), state.tween.speed * (dt / 1000))
-      state.x += dir * step
-      state.tween.lastRenderedX = state.x
+      const tw = state.tween
+      let nextX = state.x
+      if (legacyMode && tw.legacyRetargeted) {
+        // Legacy bug: retarget_live mutated targetX without updating startX/startTime/duration
+        const frac = Math.min(1, Math.max(0.1, (nowMs - tw.startTime) / Math.max(400, tw.duration)))
+        nextX = tw.startX + (tw.targetX - tw.startX) * frac
+      } else {
+        const dir = tw.targetX >= state.x ? 1 : -1
+        const step = Math.min(Math.abs(tw.targetX - state.x), tw.speed * (dt / 1000))
+        nextX = state.x + dir * step
+      }
+      state.x = nextX
+      tw.lastRenderedX = state.x
       state.lastRenderedX = state.x
+      const tp = applyWindowPosition(state.x, state.y, tw.lastMoveSrc || 'tween', tw.anim || 'walk')
+      if (tp) return tp
       if (!ev.hyprDropped) {
         state.hyprReportedX = state.x
         state.hyprDriftSinceMs = null
       } else if (state.hyprDriftSinceMs === null) {
         state.hyprDriftSinceMs = nowMs
       }
-      if (!legacyMode && state.hyprDriftSinceMs !== null && Math.abs(state.hyprReportedX - state.lastRenderedX) > I5_HYPR_DRIFT_MAX_PX && nowMs - state.hyprDriftSinceMs > 300) {
+      if (state.hyprDriftSinceMs !== null && Math.abs(state.hyprReportedX - state.lastRenderedX) > I5_HYPR_DRIFT_MAX_PX && nowMs - state.hyprDriftSinceMs > 300) {
+        if (legacyMode) {
+          // Legacy I5 bug: ownerPos is already window top-left, subtracting NORMAL_CAT_CX/CY (80, 115) teleports window
+          const tpResync = applyWindowPosition(state.lastRenderedX - 80, state.y - 115, 'resync', tw.anim || 'walk')
+          if (tpResync) return tpResync
+        }
         // I5 resync heals before 400ms limit
         state.hyprReportedX = state.lastRenderedX
         state.hyprDriftSinceMs = null
       }
-      if (Math.abs(state.tween.targetX - state.x) <= 0.5) {
+      if (Math.abs(tw.targetX - state.x) <= 0.5) {
         endTween('arrived', { silent: false, resetPose: true })
       }
+    }
+
+    if (state.pendingDelayedDispatch && nowMs >= state.pendingDelayedDispatch.deliverAtMs) {
+      const delayed = state.pendingDelayedDispatch
+      state.pendingDelayedDispatch = null
+      if (legacyMode) {
+        const tpDelayed = applyWindowPosition(delayed.x, state.y, delayed.src || 'tween', 'walk')
+        if (tpDelayed) return tpDelayed
+      }
+      // Fixed mode drops stale-seq dispatches cleanly
     }
 
     switch (ev.type) {
@@ -319,7 +474,35 @@ export function createMovementInvariantModel({ legacyMode = false } = {}) {
         startMove('roam', ev.anim || 'walk', ev.targetX ?? 700)
         break
       case 'retarget':
-        if (state.isTranslating) startMove('retarget', ev.anim || 'run', ev.targetX ?? 900)
+        if (state.isTranslating && state.tween) {
+          if (legacyMode) {
+            state.tween.targetX = ev.targetX ?? 900
+            state.tween.legacyRetargeted = true
+            state.tween.lastMoveSrc = 'follow'
+          } else {
+            startMove('retarget', ev.anim || 'run', ev.targetX ?? 900)
+          }
+        }
+        break
+      case 'follow_jump_retarget':
+        if (state.isTranslating && state.tween) {
+          if (legacyMode) {
+            state.tween.targetX = ev.targetX ?? 1600
+            state.tween.legacyRetargeted = true
+            state.tween.lastMoveSrc = 'follow'
+          } else {
+            startMove('retarget', ev.anim || 'run', ev.targetX ?? 1600)
+          }
+        }
+        break
+      case 'delayed_dispatch':
+        if (state.isTranslating && !state.pendingDelayedDispatch) {
+          state.pendingDelayedDispatch = {
+            x: Math.max(80, state.x - 180),
+            deliverAtMs: nowMs + 160,
+            src: 'tween',
+          }
+        }
         break
       case 'cursor_flip_follow':
         if (state.isTranslating) startMove('retarget', 'run', ev.targetX ?? 200)

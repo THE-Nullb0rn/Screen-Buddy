@@ -5,12 +5,14 @@ import { COMPANION_LIST, useCompanion } from '../../../companions/index.js'
 import { computeFrameCropBox } from '../../../companions/spritePreview.js'
 
 function CompanionIdlePhoto({ companion }) {
-  const canvasRef = useRef(null)
-  const [size, setSize] = useState({ width: 168, height: 152, ready: false })
+  const [preview, setPreview] = useState({ url: null, width: 168, height: 152, ready: false })
+  const imgRef = useRef(null)
 
   useEffect(() => {
     let cancelled = false
+    const compId = companion?.id || 'unknown'
     const loader = companion?.stripLoaders?.idle
+    console.log(`[preview] start companion=${compId} hasLoader=${typeof loader === 'function'}`)
     if (typeof loader !== 'function') return undefined
 
     const animCfg = companion?.animsManifest?.animations?.idle || {}
@@ -19,36 +21,41 @@ function CompanionIdlePhoto({ companion }) {
 
     Promise.resolve(loader())
       .then((url) => {
+        console.log(`[preview] loader resolved companion=${compId} cancelled=${cancelled} url=${url ? String(url).slice(0, 80) : 'null'}`)
         if (cancelled || !url) return
         const img = new Image()
+        img.onerror = (err) => {
+          console.warn(`[preview] image load ERROR companion=${compId} err=${err?.type || err}`)
+        }
         img.onload = () => {
+          console.log(`[preview] image loaded companion=${compId} natural=${img.naturalWidth}x${img.naturalHeight} cell=${cellW}x${cellH} cancelled=${cancelled}`)
           if (cancelled) return
-          const off = document.createElement('canvas')
-          off.width = cellW
-          off.height = cellH
-          const offCtx = off.getContext('2d')
-          if (!offCtx) return
-          offCtx.imageSmoothingEnabled = false
-          offCtx.drawImage(img, 0, 0, cellW, cellH, 0, 0, cellW, cellH)
-          const imageData = offCtx.getImageData(0, 0, cellW, cellH)
-          const crop = computeFrameCropBox(imageData.data, cellW, cellH, {
-            alphaThreshold: 20,
-            padding: 4,
-            targetHeightPx: 136,
-          })
+          try {
+            const off = document.createElement('canvas')
+            off.width = cellW
+            off.height = cellH
+            const offCtx = off.getContext('2d')
+            if (!offCtx) {
+              console.warn(`[preview] no offscreen 2d context companion=${compId}`)
+              return
+            }
+            offCtx.imageSmoothingEnabled = false
+            offCtx.drawImage(img, 0, 0, cellW, cellH, 0, 0, cellW, cellH)
+            const imageData = offCtx.getImageData(0, 0, cellW, cellH)
+            const crop = computeFrameCropBox(imageData.data, cellW, cellH, {
+              alphaThreshold: 20,
+              padding: 4,
+              targetHeightPx: 136,
+            })
+            console.log(`[preview] crop companion=${compId} ${JSON.stringify(crop)}`)
 
-          setSize({ width: crop.drawW, height: crop.drawH, ready: true })
-          requestAnimationFrame(() => {
-            if (cancelled) return
-            const canvas = canvasRef.current
-            if (!canvas) return
-            canvas.width = crop.drawW
-            canvas.height = crop.drawH
-            const ctx = canvas.getContext('2d')
-            if (!ctx) return
-            ctx.clearRect(0, 0, crop.drawW, crop.drawH)
-            ctx.imageSmoothingEnabled = false
-            ctx.drawImage(
+            const out = document.createElement('canvas')
+            out.width = crop.drawW
+            out.height = crop.drawH
+            const outCtx = out.getContext('2d')
+            if (!outCtx) return
+            outCtx.imageSmoothingEnabled = false
+            outCtx.drawImage(
               off,
               crop.sx,
               crop.sy,
@@ -59,25 +66,52 @@ function CompanionIdlePhoto({ companion }) {
               crop.drawW,
               crop.drawH
             )
-          })
+            const dataUrl = out.toDataURL('image/png')
+            console.log(`[preview] dataUrl companion=${compId} len=${dataUrl?.length || 0} cancelled=${cancelled}`)
+            if (!cancelled) {
+              setPreview({ url: dataUrl, width: crop.drawW, height: crop.drawH, ready: true })
+            }
+          } catch (err) {
+            console.warn(`[preview] draw/toDataURL ERROR companion=${compId} err=${err?.message || err}`)
+          }
         }
         img.src = url
       })
-      .catch(() => {})
+      .catch((err) => {
+        console.warn(`[preview] loader REJECTED companion=${compId} err=${err?.message || err}`)
+      })
 
     return () => {
       cancelled = true
     }
   }, [companion])
 
+  useEffect(() => {
+    if (!preview.url || !imgRef.current) return
+    const compId = companion?.id || 'unknown'
+    requestAnimationFrame(() => {
+      const el = imgRef.current
+      if (!el) return
+      const rect = el.getBoundingClientRect()
+      const cs = window.getComputedStyle(el)
+      console.log(`[preview] dom companion=${compId} rect=${Math.round(rect.width)}x${Math.round(rect.height)} natural=${el.naturalWidth}x${el.naturalHeight} complete=${el.complete} opacity=${cs.opacity} visibility=${cs.visibility} display=${cs.display}`)
+    })
+  }, [preview, companion])
+
   return (
     <div className="sb-companion-photo" aria-hidden="true">
-      <canvas
-        ref={canvasRef}
-        width={size.width}
-        height={size.height}
-        className={`sb-companion-canvas ${size.ready ? 'sb-companion-canvas--ready' : ''}`}
-      />
+      {preview.url ? (
+        <img
+          ref={imgRef}
+          src={preview.url}
+          width={preview.width}
+          height={preview.height}
+          alt=""
+          className={`sb-companion-canvas ${preview.ready ? 'sb-companion-canvas--ready' : ''}`}
+        />
+      ) : (
+        <div style={{ width: preview.width, height: preview.height }} />
+      )}
     </div>
   )
 }

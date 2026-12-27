@@ -71,7 +71,7 @@ function buildDesktopEntry() {
   return `[Desktop Entry]
 Type=Application
 Name=screen-buddy
-Comment=Desktop companion for self-care reminders
+Comment=Your desktop companion
 Exec=${execPath}
 Icon=screen-buddy
 Terminal=false

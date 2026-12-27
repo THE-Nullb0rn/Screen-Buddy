@@ -1,6 +1,6 @@
 # Screen Buddy
 
-Screen Buddy is a desktop cat companion built with Electron that sits on your desktop and shows self-care reminders while you work.
+Screen Buddy is a desktop companion built with Electron that sits on your desktop and shows self-care reminders while you work.
 
 ## Downloads
 

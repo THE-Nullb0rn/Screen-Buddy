@@ -14,6 +14,7 @@ files:
   - assets/**/*
   - build/icon.ico
   - build/icon.png
+  - build/icons/512x512.png
   - package.json
   - LICENSE
   - "!**/*.map"
@@ -70,6 +71,8 @@ linux:
   icon: build/icons
   desktop:
     entry:
+      Icon: screen-buddy
+      Comment: Your desktop companion
       StartupWMClass: screen-buddy
 
 appImage:

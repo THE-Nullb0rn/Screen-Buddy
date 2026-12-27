@@ -67,7 +67,7 @@ contextBridge.exposeInMainWorld('api', {
 
   setEyeTrackingActive: (active) => safeSend('mascot:eye-tracking-active', active),
 
-  moveWindow: (x, y) => safeSend('window:move', x, y),
+  moveWindow: (x, y, moveKind, epoch) => safeSend('window:move', x, y, moveKind, epoch),
   persistPosition: (x, y) => safeSend('window:persist-position', x, y),
   setWindowMode: (mode, ...args) => safeInvoke('window:mode', mode, ...args),
   setDropFallState: (active, options) => safeSend(
@@ -98,7 +98,7 @@ contextBridge.exposeInMainWorld('api', {
   getMainPerfStats: () => safeInvoke('perf:get-stats'),
   getCursorOffset: () => safeInvoke('mascot:get-cursor-offset'),
   notifyCallWalkState: (callId) => safeSend('mascot:call-state', callId),
-  setLiveCursorWatch: (active) => safeSend('mascot:cursor-watch', Boolean(active)),
+  bumpMovementEpoch: (epoch) => safeSend('mascot:bump-epoch', epoch),
   sendAnimTest: (payload) => safeSend('debug:anim-test', payload),
   reportWalkState: (state) => safeSend('mascot:walk-state', state),
   getDisplayGeometry: () => safeInvoke('display:get-geometry'),
@@ -187,7 +187,6 @@ contextBridge.exposeInMainWorld('api', {
       'bubble:action',
       'chat:focus-input',
       'mascot:cursor-offset',
-      'mascot:cursor-live',
       'mascot:call',
       'mascot:call-cancel',
       'display:changed',

@@ -13,6 +13,8 @@
 'use strict'
 
 const { formatQuitLog, formatSignalLog, formatCrashLog, createEpipeSafeHandler, resolveLinuxGpuConfig } = require('./processLifecycle')
+const { createLogRateLimiter } = require('./logRateLimiter')
+const mainLogLimiter = createLogRateLimiter({ windowMs: 1000 })
 
 const epipeGuard = createEpipeSafeHandler((err) => {
   console.error(formatCrashLog('stdioError', err?.stack || err))
@@ -93,6 +95,7 @@ const {
   getAutostartStatus,
   repairAutostartExecIfNeeded,
 } = require('./autostart')
+const { ensureLinuxDesktopIntegration } = require('./linuxIntegration')
 const mediaMonitor = require('./mediaMonitor')
 const TypingDetector = require('./typing/TypingDetector')
 const { NotificationsManager } = require('./notifications')
@@ -584,6 +587,7 @@ app.whenReady().then(async () => {
   setupSignalHandlers()
   settings = loadSettings()
   syncDeveloperMode(Boolean(settings?.developerMode))
+  ensureLinuxDesktopIntegration({ app })
 
   typingDetector = new TypingDetector(
     (channel, event) => {
@@ -630,6 +634,9 @@ app.whenReady().then(async () => {
   }
   startHyprlandFullscreenMonitor()
 
+  if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setHasShadow === 'function') {
+    mainWindow.setHasShadow(false)
+  }
   if (process.platform === 'win32') {
     const winHelper = require('./winMediaFullscreenHelper')
     winHelper.start({
@@ -736,7 +743,8 @@ app.whenReady().then(async () => {
         if (isShuttingDown || isQuitting) return
         console.log(`[debug] SCREEN_BUDDY_DEBUG_OPEN=${target} triggering`)
         if (target.includes('settings')) {
-          openSettingsWindow()
+          const tab = target.includes('appearance') ? 'appearance' : null
+          openSettingsWindow(tab)
         }
         if (target.includes('chat')) {
           triggerChatOpen('debug-hook')
@@ -979,8 +987,12 @@ app.on('will-quit', () => {
   }
 
   try {
+    stopRealJumpMonitor()
+  } catch (_) {
+    /* ignore */
+  }
+  try {
     stopCallCursorWatch()
-    stopLiveCursorStream()
   } catch (err) {
     console.warn('[cleanup] stopCallCursorWatch error:', err.message)
   }
@@ -991,6 +1003,9 @@ app.on('will-quit', () => {
     console.warn('[cleanup] mediaMonitor stop error:', err.message)
   }
 
+  if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setHasShadow === 'function') {
+    mainWindow.setHasShadow(false)
+  }
   if (process.platform === 'win32') {
     try {
       require('./winMediaFullscreenHelper').stop()
@@ -1578,6 +1593,9 @@ function setScreenLocked(locked, source) {
 }
 
 function getPlatformCapabilities() {
+  if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setHasShadow === 'function') {
+    mainWindow.setHasShadow(false)
+  }
   if (process.platform === 'win32') {
     const winHelper = require('./winMediaFullscreenHelper')
     const helperCaps = winHelper.getCapabilities()
@@ -1697,12 +1715,11 @@ function removeChatHotkeyFallback() {
 
 // ─── Call cat hotkey (CTRL+ALT+C via Hyprland control file / globalShortcut) ─
 
+const CALL_CANCEL_MOVE_PX = 60
 const CALL_WATCH_INTERVAL_MS = 100
-const HYPR_CALL_WATCH_INTERVAL_MS = 100
+const HYPR_CALL_WATCH_INTERVAL_MS = 125
 let callWatchSeq = 0
 let activeCallWatch = null
-let liveCursorWatchActive = false
-let liveCursorWatchTimer = null
 let debugCursorOverride = null
 
 function isValidCursorPoint(pt) {
@@ -1716,16 +1733,16 @@ function isValidCursorPoint(pt) {
 
 async function readCurrentCursorPoint() {
   if (process.env.SCREEN_BUDDY_DEBUG === '1' && debugCursorOverride) {
-    return { ...debugCursorOverride, source: 'debug', timestamp: Date.now() }
+    return { ...debugCursorOverride }
   }
   if (process.env.HYPRLAND_INSTANCE_SIGNATURE) {
     if (
       eyeTrackingTimer &&
       lastKnownCursorX != null &&
       lastKnownCursorY != null &&
-      Date.now() - lastEyeCursorSampleTime < 100
+      Date.now() - lastEyeCursorSampleTime < 250
     ) {
-      return { x: lastKnownCursorX, y: lastKnownCursorY, source: 'hyprctl_cached', timestamp: lastEyeCursorSampleTime }
+      return { x: lastKnownCursorX, y: lastKnownCursorY }
     }
     try {
       hyprctlSpawnCount++
@@ -1733,60 +1750,79 @@ async function readCurrentCursorPoint() {
       const trimmed = (stdout || '').trim()
       if (trimmed.startsWith('{')) {
         const parsed = JSON.parse(trimmed)
-        return { x: parsed.x, y: parsed.y, source: 'hyprctl', timestamp: Date.now() }
+        return { x: parsed.x, y: parsed.y }
       }
       const parts = trimmed.split(/[\s,]+/).map(Number)
-      return { x: parts[0] || 0, y: parts[1] || 0, source: 'hyprctl', timestamp: Date.now() }
+      return { x: parts[0] || 0, y: parts[1] || 0 }
     } catch (_e) {
-      const pt = electronScreen.getCursorScreenPoint()
-      return { ...pt, source: 'screen', timestamp: Date.now() }
+      return electronScreen.getCursorScreenPoint()
     }
   }
-  const pt = electronScreen.getCursorScreenPoint()
-  return { ...pt, source: 'screen', timestamp: Date.now() }
+  return electronScreen.getCursorScreenPoint()
 }
 
-function stopLiveCursorStream() {
-  liveCursorWatchActive = false
-  if (liveCursorWatchTimer) {
-    clearTimeout(liveCursorWatchTimer)
-    liveCursorWatchTimer = null
+const REAL_JUMP_POLL_MS = 100
+let realJumpPollTimer = null
+let realJumpPrev = null
+let lastReportedPose = 'idle'
+
+function getRealJumpMaxSpeedPxS(poseName = 'idle') {
+  if (typeof poseName === 'string' && poseName.startsWith('run')) return 220
+  if (typeof poseName === 'string' && poseName.startsWith('trot')) return 160
+  if (typeof poseName === 'string' && poseName.startsWith('walk')) return 140
+  return 140
+}
+
+function stopRealJumpMonitor() {
+  if (realJumpPollTimer) {
+    clearTimeout(realJumpPollTimer)
+    realJumpPollTimer = null
   }
+  realJumpPrev = null
 }
 
-function ensureLiveCursorStream() {
-  if (liveCursorWatchTimer || (!activeCallWatch && !liveCursorWatchActive)) return
-  const intervalMs = process.env.HYPRLAND_INSTANCE_SIGNATURE
-    ? HYPR_CALL_WATCH_INTERVAL_MS
-    : CALL_WATCH_INTERVAL_MS
+function ensureRealJumpMonitor() {
+  if (realJumpPollTimer) return
+  if (!process.env.HYPRLAND_INSTANCE_SIGNATURE) return
+  if (!settings?.developerMode && process.env.SCREEN_BUDDY_DEBUG !== '1') return
 
-  const tick = async () => {
-    liveCursorWatchTimer = null
-    if ((!activeCallWatch && !liveCursorWatchActive) || isShuttingDown || effectivePauseState() || !mainWindow || mainWindow.isDestroyed()) {
+  const poll = async () => {
+    realJumpPollTimer = null
+    if (!lastWalkActive || isShuttingDown || isParked || effectivePauseState() || currentWindowMode !== 'mascot') {
+      realJumpPrev = null
       return
     }
     try {
-      const pt = await readCurrentCursorPoint()
-      if ((!activeCallWatch && !liveCursorWatchActive) || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) {
-        return
-      }
-      if (Number.isFinite(pt?.x) && Number.isFinite(pt?.y)) {
-        mainWindow.webContents.send('mascot:cursor-live', {
-          x: pt.x,
-          y: pt.y,
-          source: pt.source || 'screen',
-          timestamp: pt.timestamp || Date.now(),
-        })
+      const { stdout } = await execFileAsync('hyprctl', ['clients', '-j'])
+      const clients = JSON.parse(stdout || '[]')
+      const overlay = findOverlayClientInList(clients)
+      if (overlay && Array.isArray(overlay.at) && overlay.at.length >= 2) {
+        const ax = Math.round(overlay.at[0])
+        const ay = Math.round(overlay.at[1])
+        const now = Date.now()
+        if (realJumpPrev && now > realJumpPrev.t) {
+          const dtMs = now - realJumpPrev.t
+          const movedPx = Math.hypot(ax - realJumpPrev.x, ay - realJumpPrev.y)
+          const maxSpeed = getRealJumpMaxSpeedPxS(lastReportedPose)
+          const allowedPx = (maxSpeed * dtMs) / 1000 + 25
+          if (movedPx > allowedPx) {
+            const req = overlayPositionOwner.getCurrent()
+            console.warn(
+              `[real-jump] requested=(${req?.x ?? 'null'},${req?.y ?? 'null'}) actual=(${ax},${ay}) prev=(${realJumpPrev.x},${realJumpPrev.y}) moved=${Math.round(movedPx)}px dt=${dtMs}ms max=${Math.round(allowedPx)}px src=${req?.source || 'unknown'} pose=${lastReportedPose}`
+            )
+          }
+        }
+        realJumpPrev = { x: ax, y: ay, t: now }
       }
     } catch (_) {
-      /* ignore transient cursor query errors */
+      /* ignore transient hyprctl errors */
     }
-    if ((activeCallWatch || liveCursorWatchActive) && !isShuttingDown) {
-      liveCursorWatchTimer = setTimeout(tick, intervalMs)
+    if (lastWalkActive && !isShuttingDown && currentWindowMode === 'mascot') {
+      realJumpPollTimer = setTimeout(poll, REAL_JUMP_POLL_MS)
     }
   }
 
-  liveCursorWatchTimer = setTimeout(tick, intervalMs)
+  realJumpPollTimer = setTimeout(poll, REAL_JUMP_POLL_MS)
 }
 
 function stopCallCursorWatch() {
@@ -1794,11 +1830,13 @@ function stopCallCursorWatch() {
   if (activeCallWatch.timer) clearTimeout(activeCallWatch.timer)
   if (activeCallWatch.safetyTimer) clearTimeout(activeCallWatch.safetyTimer)
   activeCallWatch = null
-  if (!liveCursorWatchActive) stopLiveCursorStream()
 }
 
 function startCallCursorWatch(callId, anchorX, anchorY) {
   stopCallCursorWatch()
+  const intervalMs = process.env.HYPRLAND_INSTANCE_SIGNATURE
+    ? HYPR_CALL_WATCH_INTERVAL_MS
+    : CALL_WATCH_INTERVAL_MS
   const watch = {
     callId,
     anchorX,
@@ -1806,10 +1844,40 @@ function startCallCursorWatch(callId, anchorX, anchorY) {
     timer: null,
     safetyTimer: setTimeout(() => {
       if (activeCallWatch?.callId === callId) stopCallCursorWatch()
-    }, 25000),
+    }, 30000),
   }
   activeCallWatch = watch
-  ensureLiveCursorStream()
+
+  const tick = async () => {
+    if (!activeCallWatch || activeCallWatch.callId !== callId) return
+    if (isShuttingDown || effectivePauseState() || !mainWindow || mainWindow.isDestroyed()) {
+      stopCallCursorWatch()
+      return
+    }
+    try {
+      const pt = await readCurrentCursorPoint()
+      if (!activeCallWatch || activeCallWatch.callId !== callId) return
+      if (isValidCursorPoint(pt)) {
+        const movedPx = Math.hypot(pt.x - watch.anchorX, pt.y - watch.anchorY)
+        if (movedPx > CALL_CANCEL_MOVE_PX) {
+          const roundedMove = Math.round(movedPx)
+          stopCallCursorWatch()
+          console.log(`[call] cancelled: cursor moved ${roundedMove}px`)
+          if (!mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+            mainWindow.webContents.send('mascot:call-cancel', { callId, movedPx: roundedMove })
+          }
+          return
+        }
+      }
+    } catch (_) {
+      /* ignore transient cursor query errors */
+    }
+    if (activeCallWatch && activeCallWatch.callId === callId) {
+      watch.timer = setTimeout(tick, intervalMs)
+    }
+  }
+
+  watch.timer = setTimeout(tick, intervalMs)
 }
 
 async function triggerCallCat() {
@@ -1832,14 +1900,8 @@ async function triggerCallCat() {
     const cursorY = pt.y
     const callId = ++callWatchSeq
     startCallCursorWatch(callId, cursorX, cursorY)
-    console.log(`[main] Call cat triggered at cursor (${cursorX}, ${cursorY}) source=${pt.source || 'screen'}`)
-    mainWindow.webContents.send('mascot:call', {
-      callId,
-      cursorX,
-      cursorY,
-      source: pt.source || 'screen',
-      timestamp: pt.timestamp || Date.now(),
-    })
+    console.log(`[main] Call cat triggered at cursor (${cursorX}, ${cursorY})`)
+    mainWindow.webContents.send('mascot:call', { callId, cursorX, cursorY })
   } catch (err) {
     console.warn('[main] Call cat failed:', err.message)
   }
@@ -1990,7 +2052,10 @@ async function focusChatWindow() {
     }
 
     try {
-      if (process.platform === 'win32') {
+      if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setHasShadow === 'function') {
+    mainWindow.setHasShadow(false)
+  }
+  if (process.platform === 'win32') {
         if (!bubbleWindow.isVisible()) bubbleWindow.show()
         bubbleWindow.moveTop()
       }
@@ -2080,6 +2145,9 @@ function notifyAppFocusChanged() {
 }
 
 async function captureSelectedTextAttachment() {
+  if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setHasShadow === 'function') {
+    mainWindow.setHasShadow(false)
+  }
   if (process.platform === 'win32') {
     try {
       const rawText = clipboard.readText()
@@ -2505,6 +2573,7 @@ async function getBubbleWindow() {
     width: 300,
     height: 120,
     transparent: true,
+    hasShadow: false,
     backgroundColor: '#00000000',
     frame: false,
     ...(appIcon ? { icon: appIcon } : {}),
@@ -2522,6 +2591,9 @@ async function getBubbleWindow() {
     },
   });
 
+  if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setHasShadow === 'function') {
+    mainWindow.setHasShadow(false)
+  }
   if (process.platform === 'win32') {
     bubbleWindow.setAlwaysOnTop(true, 'screen-saver');
   }
@@ -2599,11 +2671,22 @@ let lastKnownCatWinY = null;
 
 const overlayPositionOwner = createPositionOwner({
   persistPosition: (px, py) => persistMascotPosition(px, py),
-  onTeleportLog: ({ src, fromX, fromY, toX, toY, dt, reason }) => {
-    console.warn(`[teleport] src=${src} from=(${fromX},${fromY}) to=(${toX},${toY}) dt=${dt} reason=${reason}`)
+  onTeleportLog: ({ src, fromX, fromY, toX, toY, dt, speedClass = 'walk' }) => {
+    mainLogLimiter.log(
+      `invariant:teleport:${src}`,
+      `[invariant] TELEPORT from=(${fromX},${fromY}) to=(${toX},${toY}) dt=${dt}ms src=${src} speedClass=${speedClass}`,
+      (msg) => console.warn(msg)
+    )
   },
   onParkLog: ({ action, reason, x, y }) => {
     console.log(`[park] ${action} reason=${reason} pos=(${x},${y})`)
+  },
+  onForeignDragWriteLog: ({ src, phase, x, y }) => {
+    mainLogLimiter.log(
+      `drag:foreign:${src}`,
+      `[drag] WARN foreign write src=${src} phase=${phase} pos=(${x},${y})`,
+      (msg) => console.warn(msg)
+    )
   },
 });
 
@@ -2793,7 +2876,10 @@ async function positionBubbleWindow() {
       console.log('[bubble] alterzorder done');
     } else {
       setWindowBoundsSafely(bubbleWindow, { x: targetX, y: targetY, width: bw, height: bh }, 'bubbleWindow');
-      if (process.platform === 'win32') {
+      if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setHasShadow === 'function') {
+    mainWindow.setHasShadow(false)
+  }
+  if (process.platform === 'win32') {
         bubbleWindow.setAlwaysOnTop(true, 'screen-saver');
       }
       console.log(`[bubble] positioned at ${targetX},${targetY} (catWin=${catX},${catY} platform=${process.platform})`);
@@ -3189,6 +3275,12 @@ function openSettingsWindow(initialTab = null) {
     settingsWindow.loadFile(path.join(app.getAppPath(), 'dist/index.html'), { hash: 'settings' })
   }
 
+  settingsWindow.webContents.on('console-message', (_event, _level, message) => {
+    if (typeof message === 'string' && message.startsWith('[preview]')) {
+      console.log(message)
+    }
+  })
+
   settingsWindow.webContents.on('did-finish-load', () => {
     if (settingsWindow && !settingsWindow.isDestroyed()) {
       settingsWindow.setTitle('screen-buddy-settings')
@@ -3244,6 +3336,7 @@ function createOverlayWindow() {
     y: savedPosition.y,
     show: false,
     transparent: true,
+    hasShadow: false,
     backgroundColor: '#00000000',
     frame: false,
     ...(appIcon ? { icon: appIcon } : {}),
@@ -3263,6 +3356,9 @@ function createOverlayWindow() {
     },
   })
 
+  if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setHasShadow === 'function') {
+    mainWindow.setHasShadow(false)
+  }
   if (process.platform === 'win32') {
     mainWindow.setAlwaysOnTop(true, 'screen-saver')
   }
@@ -3299,6 +3395,11 @@ function createOverlayWindow() {
         message.startsWith('[sprite-hold]') ||
         message.startsWith('[media]') ||
         message.startsWith('[invariant]') ||
+        message.startsWith('[drag]') ||
+        message.startsWith('[drag-dom]') ||
+        message.startsWith('[walk-dom]') ||
+        message.startsWith('[call]') ||
+        message.startsWith('[dog-state]') ||
         message.startsWith('[follow]') ||
         message.startsWith('[cursor]') ||
         message.startsWith('[idle]'))
@@ -3489,7 +3590,10 @@ function applyOverlayWindowPosition(x, y, tag = 'mainWindow') {
   const roundX = Math.round(x)
   const roundY = Math.round(y)
   try {
-    if (process.platform === 'win32') {
+    if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setHasShadow === 'function') {
+    mainWindow.setHasShadow(false)
+  }
+  if (process.platform === 'win32') {
       setWindowBoundsSafely(mainWindow, { x: roundX, y: roundY, width: currentWinW, height: currentWinH }, tag)
     } else {
       mainWindow.setPosition(roundX, roundY)
@@ -3933,7 +4037,10 @@ function createTray() {
     lastTrayCompanionId = id
     console.log(`[tray] icon=${id}`)
     tray.setToolTip('screen-buddy')
-    if (process.platform === 'win32') {
+    if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setHasShadow === 'function') {
+    mainWindow.setHasShadow(false)
+  }
+  if (process.platform === 'win32') {
       tray.on('click', () => {
         if (tray && !tray.isDestroyed()) {
           tray.popUpContextMenu()
@@ -4159,7 +4266,10 @@ function registerIpcHandlers() {
 
     // Update fullscreen safety poll interval if limitBackgroundCpu changed
     updateFullscreenSafetyPoll()
-    if (process.platform === 'win32') {
+    if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setHasShadow === 'function') {
+    mainWindow.setHasShadow(false)
+  }
+  if (process.platform === 'win32') {
       require('./winMediaFullscreenHelper').setLimitBackgroundCpu(Boolean(settings.limitBackgroundCpu))
     }
 
@@ -4178,7 +4288,10 @@ function registerIpcHandlers() {
 
     notificationsManager?.applySettings()
 
-    if (process.platform === 'win32') {
+    if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setHasShadow === 'function') {
+    mainWindow.setHasShadow(false)
+  }
+  if (process.platform === 'win32') {
       const shortcutKeys = ['shortcutCallCat', 'shortcutTogglePause', 'shortcutChat']
       if (shortcutKeys.some((k) => changedKeys.includes(k))) {
         registerWindowsHotkeys()
@@ -4280,12 +4393,14 @@ function registerIpcHandlers() {
 
     try {
       const flushSeq = moveQueue.getInFlightSeq()
+      const flushEpoch = moveQueue.getMovementEpoch()
       const { stdout } = await execFile('hyprctl', cmdArgs, { timeout: 2000 })
       if (stdout && /window not found|invalid|err/i.test(String(stdout))) {
         logDroppedWindowMove('hyprctl_window_not_found', roundX + NORMAL_CAT_CX, roundY + NORMAL_CAT_CY, `stdout=${JSON.stringify(String(stdout).trim())}`)
-      } else if (!moveQueue.isSeqStale(flushSeq)) {
-        // Update the tracked cat window position only if no newer move arrived while hyprctl was in-flight.
-        syncTrackedPosition(roundX, roundY, 'flushMove', { isFalling: Boolean(step.dropFallApproved), reason: 'flush' })
+      } else if (!moveQueue.isSeqStale(flushSeq) && !moveQueue.isEpochStale(flushEpoch) && currentWindowMode !== 'drag') {
+        // Update the tracked cat window position only if no newer move/epoch/drag arrived while hyprctl was in-flight.
+        const flushSource = step.dropFallApproved ? 'fall' : 'flushMove'
+        syncTrackedPosition(roundX, roundY, flushSource, { isFalling: Boolean(step.dropFallApproved), reason: step.dropFallApproved ? 'fall' : 'flush' })
         moveWatchdog.recordNativePosition(roundX, roundY, Date.now())
         if (process.env.SCREEN_BUDDY_DEBUG === '1') {
           console.log(`[catwin] flushMove updated lastKnownCatWin=(${lastKnownCatWinX},${lastKnownCatWinY})`)
@@ -4521,8 +4636,15 @@ function registerIpcHandlers() {
     }
   })
 
-  ipcMain.on('window:move', (event, x, y) => {
+  let minValidClientEpoch = 0
+
+  ipcMain.on('window:move', (event, x, y, moveKind = 'window_sync', clientEpoch = null) => {
     lastCatBoundsRefreshTime = 0
+
+    if (Number.isFinite(clientEpoch) && clientEpoch < minValidClientEpoch) {
+      logDroppedWindowMove('stale_client_epoch', x, y, `epoch=${clientEpoch}<${minValidClientEpoch}`)
+      return
+    }
 
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
       logDroppedWindowMove('non_finite', x, y)
@@ -4600,13 +4722,15 @@ function registerIpcHandlers() {
         const finalWx = Math.round(wx)
         const finalWy = Math.round(wy)
         const moveSeq = moveQueue.getLatestSeq() + 1
-        syncTrackedPosition(finalWx, finalWy, 'window:move', { isFalling: moveGate.dropFallApproved, throttledPersist: true, reason: 'move' })
+        const isFallMove = moveKind === 'drop_fall' || moveGate.dropFallApproved
+        const moveSource = isFallMove ? 'fall' : 'window:move'
+        syncTrackedPosition(finalWx, finalWy, moveSource, { isFalling: isFallMove, throttledPersist: true, reason: isFallMove ? 'fall' : 'move' })
         try {
           mainWindow?.setPosition(finalWx, finalWy)
         } catch (posErr) {
           console.warn('[display] mainWindow.setPosition error on Hyprland:', posErr.message)
         }
-        moveQueue.enqueueMove(finalWx, finalWy, moveGate.dropFallApproved, moveSeq)
+        moveQueue.enqueueMove(finalWx, finalWy, isFallMove, moveSeq)
         if (!_moveTimer) {
           _moveTimer = setInterval(flushMove, 33) // ~30 fps
           flushMove() // fire immediately for the first move
@@ -4623,7 +4747,9 @@ function registerIpcHandlers() {
         if (process.env.SCREEN_BUDDY_DEBUG === '1' && process.env.SCREEN_BUDDY_DEBUG_MOVE === '1') {
           console.log(`[debug:move] t=${Date.now()} cat=(${Math.round(x)},${Math.round(y)}) win=(${wx},${wy})`)
         }
-        syncTrackedPosition(wx, wy, 'window:move', { isFalling: moveGate.dropFallApproved, throttledPersist: true, reason: 'move' })
+        const isFallMove = moveKind === 'drop_fall' || moveGate.dropFallApproved
+        const moveSource = isFallMove ? 'fall' : 'window:move'
+        syncTrackedPosition(wx, wy, moveSource, { isFalling: isFallMove, throttledPersist: true, reason: isFallMove ? 'fall' : 'move' })
         setWindowBoundsSafely(mainWindow, { x: wx, y: wy, width: currentWinW, height: currentWinH }, 'mainWindow-move')
         moveWatchdog.recordNativePosition(wx, wy, Date.now())
         onCatWindowMoved()
@@ -4652,7 +4778,9 @@ function registerIpcHandlers() {
     const modeEnteredAt = Date.now()
     const { screen } = require('electron')
     if (mode === 'drag') {
+      stopCallCursorWatch()
       moveQueue.onDragStartMode()
+      overlayPositionOwner.beginDragSession()
       if (_moveTimer) {
         clearInterval(_moveTimer)
         _moveTimer = null
@@ -4694,6 +4822,7 @@ function registerIpcHandlers() {
       )
       if (!verify.applied) {
         console.warn(`[main] window:mode drag-start failed size verification, recovering to mascot mode`)
+        overlayPositionOwner.endDragSession()
         currentWindowMode = 'mascot'
         currentWinW = NORMAL_WIN_W
         currentWinH = NORMAL_WIN_H
@@ -4775,6 +4904,7 @@ function registerIpcHandlers() {
                 moveQueue.clearPendingOnly()
                 try {
                   await execFileAsync('hyprctl', ['dispatch', 'movewindowpixel', `exact ${finalWx} ${finalWy},${HYPR_TITLE_MATCH}`])
+                  overlayPositionOwner.endDragSession()
                   syncTrackedPosition(finalWx, finalWy, `window:mode:${mode}`, { isDragging: true, reason: 'mode-mascot' })
                   moveWatchdog.recordNativePosition(finalWx, finalWy, Date.now())
                 } catch (err) {
@@ -4794,6 +4924,7 @@ function registerIpcHandlers() {
                   moveQueue.recordUserDrop(wx + cx, wy + cy)
                 }
                 setWindowBoundsSafely(mainWindow, { x: wx, y: wy, width: currentWinW, height: currentWinH }, 'mainWindow-mode-mascot')
+                overlayPositionOwner.endDragSession()
                 syncTrackedPosition(wx, wy, `window:mode:${mode}`, { isDragging: true, reason: 'mode-mascot' })
                 moveWatchdog.recordNativePosition(wx, wy, Date.now())
               } else {
@@ -4883,6 +5014,14 @@ function registerIpcHandlers() {
   ipcMain.on('mascot:walk-state', (_event, payload) => {
     const nowMs = Date.now()
     lastWalkActive = Boolean(payload?.walking)
+    if (typeof payload?.pose === 'string') {
+      lastReportedPose = payload.pose
+    }
+    if (lastWalkActive && currentWindowMode === 'mascot' && !payload?.dragging) {
+      ensureRealJumpMonitor()
+    } else {
+      stopRealJumpMonitor()
+    }
     moveWatchdog.recordRendererWalkState({
       x: payload?.x,
       y: payload?.y,
@@ -5105,7 +5244,7 @@ function registerIpcHandlers() {
     eyeTrackingBusy = false
   }
 
-  const wantsCursorPolling = (s) => Boolean(s?.eyeTracking || (s?.companion === 'dog' && s?.dogFollowCursor !== false))
+  const wantsCursorPolling = (s) => Boolean(s?.eyeTracking)
 
   startEyeTrackingPolling = function () {
     if (!settings || !wantsCursorPolling(settings) || settings.reduceResourceUsage) return
@@ -5152,10 +5291,12 @@ function registerIpcHandlers() {
                 w: client.size[0],
                 h: client.size[1],
               }
-              const ownerPos = overlayPositionOwner.getPosition()
-              const expectedWinX = ownerPos ? Math.round(ownerPos.x - NORMAL_CAT_CX) : lastKnownCatWinX
+              const ownerPos = overlayPositionOwner.getCurrent()
+              const expectedWinX = ownerPos ? ownerPos.x : lastKnownCatWinX
               if (
-                lastWalkActive &&
+                !lastWalkActive &&
+                currentWindowMode === 'mascot' &&
+                !isParked &&
                 expectedWinX !== null &&
                 Number.isFinite(expectedWinX) &&
                 Math.abs(cachedCatBounds.x - expectedWinX) > 40
@@ -5166,7 +5307,8 @@ function registerIpcHandlers() {
                     `[invariant] I5 violated: hyprX=${cachedCatBounds.x} expectedX=${expectedWinX} diff=${Math.round(cachedCatBounds.x - expectedWinX)} drift_ms=${Math.round(now - hyprDriftSinceMs)} action=resync`
                   )
                   hyprDriftSinceMs = null
-                  const resyncY = ownerPos ? Math.round(ownerPos.y - NORMAL_CAT_CY) : (lastKnownCatWinY ?? cachedCatBounds.y)
+                  const resyncY = ownerPos ? ownerPos.y : (lastKnownCatWinY ?? cachedCatBounds.y)
+                  syncTrackedPosition(expectedWinX, resyncY, 'resync', { reason: 'i5-resync' })
                   execFileAsync('hyprctl', ['dispatch', 'movewindowpixel', `exact ${expectedWinX} ${resyncY},${HYPR_TITLE_MATCH}`]).catch(() => {})
                 }
               } else {
@@ -5310,12 +5452,9 @@ function registerIpcHandlers() {
     }
   })
 
-  ipcMain.on('mascot:cursor-watch', (_event, active) => {
-    liveCursorWatchActive = Boolean(active)
-    if (liveCursorWatchActive) {
-      ensureLiveCursorStream()
-    } else if (!activeCallWatch) {
-      stopLiveCursorStream()
+  ipcMain.on('mascot:bump-epoch', (_event, nextEpoch) => {
+    if (Number.isFinite(nextEpoch) && nextEpoch > minValidClientEpoch) {
+      minValidClientEpoch = nextEpoch
     }
   })
 

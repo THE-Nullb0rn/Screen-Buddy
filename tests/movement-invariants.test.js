@@ -17,6 +17,7 @@ function mulberry32(seed) {
 const EVENT_TYPES = [
   'start_roam',
   'retarget',
+  'follow_jump_retarget',
   'cursor_flip_follow',
   'cursor_flip_stop',
   'stand_safety_net',
@@ -34,6 +35,7 @@ const EVENT_TYPES = [
   'wake',
   'companion_switch',
   'hypr_drop',
+  'delayed_dispatch',
   'tick',
 ]
 
@@ -95,12 +97,13 @@ test('Fuzz test (5000 sequences x 200 events): legacyMode reproduces Bug A & Bug
       const shrunk = shrinkSequence(createMovementInvariantModel, seq.slice(0, res.index + 1), true)
       legacyViolations.set(res.violation.invariant, {
         seed: BASE_SEED + s,
-        detail: res.violation.detail,
+        detail: res.violation.detail || res.violation.line,
         shrunk: shrunk.map((e) => e.type),
       })
-      if (legacyViolations.size >= 4) break
+      if (legacyViolations.size >= 5) break
     }
   }
+  assert.ok(legacyViolations.has('TELEPORT'), `Expected legacyMode fuzz to catch TELEPORT, got ${[...legacyViolations.keys()]}`)
   assert.ok(legacyViolations.size >= 2, `Expected legacyMode fuzz to catch Bug A/B violations, got ${legacyViolations.size}`)
   for (const [inv, info] of legacyViolations.entries()) {
     console.log(`[fuzz-legacy] invariant=${inv} seed=0x${info.seed.toString(16)} detail="${info.detail}" shrunk=${JSON.stringify(info.shrunk)}`)
@@ -192,70 +195,71 @@ test('STEP 4: decideCursorFlip (follow/stop/ignore) and live same-side tracking 
   assert.equal(sm.getState().phase, 'COOLDOWN')
 })
 
-test('Live cursor tracker: call-to-cursor live tracking, big jumps, opposite-side roll, 20s cap, edge clamping, and typing gate', async () => {
+test('Typing gate defers typing during movement', async () => {
   const fs = require('node:fs')
   const path = require('node:path')
-  const { createLiveCursorTracker, computeClampedCursorTarget } = await import('../src/renderer/src/cursorTracking.js')
-  const { CURSOR_RUN_MAX_MS } = await import('../src/renderer/src/dogBehavior.js')
   const { resolveAnimationRequestGate } = await import('../src/renderer/src/movementInvariants.js')
-
-  assert.equal(CURSOR_RUN_MAX_MS, 20000)
-
-  // Clamping off-screen / multi-monitor cursor to reachable floor [80, 1840]
-  assert.equal(computeClampedCursorTarget({ cursorX: -500, dogX: 400, minX: 80, maxX: 1840 }), 80)
-  assert.equal(computeClampedCursorTarget({ cursorX: 3000, dogX: 400, minX: 80, maxX: 1840 }), 1840)
-
-  const tracker = createLiveCursorTracker({ stopOffsetPx: 0, allowOppositeFlip: true, allowRunSpeed: true })
-  const s0 = tracker.start({ cursorX: 1400, dogX: 200, minX: 80, maxX: 1840, nowMs: 1000 })
-  assert.equal(s0.action, 'start')
-  assert.equal(s0.anim, 'run')
-  assert.equal(s0.targetX, 1400)
-
-  // Same-side big jump across screen -> retarget_live with bigChange=true
-  const bigJump = tracker.update({ cursorX: 1800, dogX: 400, minX: 80, maxX: 1840, nowMs: 1150, isMoving: true })
-  assert.equal(bigJump.action, 'retarget_live')
-  assert.equal(bigJump.targetX, 1800)
-  assert.equal(bigJump.bigChange, true)
-
-  // Opposite-side small jitter (< 120px) -> ignored (none)
-  const smallOpp = tracker.update({ cursorX: 350, dogX: 420, minX: 80, maxX: 1840, nowMs: 1300, isMoving: true, rand: () => 0.9 })
-  assert.equal(smallOpp.action, 'none')
-
-  // Opposite-side > 120px with roll < 0.6 -> retarget_flip (follow)
-  const flipFollow = tracker.update({ cursorX: 150, dogX: 450, minX: 80, maxX: 1840, nowMs: 1450, isMoving: true, rand: () => 0.3 })
-  assert.equal(flipFollow.action, 'retarget_flip')
-  assert.equal(flipFollow.targetX, 150)
-  assert.equal(flipFollow.flipped, true)
-
-  // Opposite-side during 1500ms cooldown -> ignored (none)
-  const cooldownFlip = tracker.update({ cursorX: 900, dogX: 400, minX: 80, maxX: 1840, nowMs: 2000, isMoving: true, rand: () => 0.9 })
-  assert.notEqual(cooldownFlip.action, 'stop_flip')
-
-  // Opposite-side after cooldown with roll >= 0.6 -> stop_flip (immediate decel, stops tracking)
-  const flipStop = tracker.update({ cursorX: 1000, dogX: 350, minX: 80, maxX: 1840, nowMs: 3200, isMoving: true, rand: () => 0.8 })
-  assert.equal(flipStop.action, 'stop_flip')
-  assert.equal(tracker.isActive(), false)
-
-  // Arrival decided against LIVE cursor target
-  const t2 = createLiveCursorTracker({ stopOffsetPx: 0, allowOppositeFlip: false, allowRunSpeed: false })
-  t2.start({ cursorX: 1200, dogX: 200, minX: 80, maxX: 1840, nowMs: 1000 })
-  const arr = t2.update({ cursorX: 405, dogX: 400, minX: 80, maxX: 1840, nowMs: 1200, isMoving: true })
-  assert.equal(arr.action, 'arrived')
-  assert.equal(arr.targetX, 405)
-
-  // 20s safety cap -> stop_timeout
-  const t3 = createLiveCursorTracker({ stopOffsetPx: 0, allowOppositeFlip: false })
-  t3.start({ cursorX: 1500, dogX: 200, minX: 80, maxX: 1840, nowMs: 1000 })
-  const timeoutRes = t3.update({ cursorX: 1500, dogX: 600, minX: 80, maxX: 1840, nowMs: 21000, isMoving: true })
-  assert.equal(timeoutRes.action, 'stop_timeout')
-  assert.equal(t3.isActive(), false)
 
   // Typing during movement is deferred by resolveAnimationRequestGate
   const typingGate = resolveAnimationRequestGate({ isTranslating: true, requestedAnim: 'typing', source: 'typing' })
   assert.equal(typingGate.decision, 'defer')
 
-  // Verify Mascot.jsx routes call-to-cursor through performMovementRef (logging segment start/end)
   const mascotSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'src', 'components', 'Mascot.jsx'), 'utf8')
-  assert.ok(mascotSrc.includes("kind: isRetarget ? 'retarget' : 'call'"), 'call-to-cursor must route through performMovementRef')
   assert.ok(mascotSrc.includes("source: 'typing'"), 'typing:activity must route through resolveAnimationRequestGate')
+})
+
+test('Bug 2: drag pickup quiesces in-flight tween & dispatch via movementEpoch, drops stale dispatch, and handles walk/run/sit starts', async () => {
+  const { createDropFallQueueManager } = require('../src/main/appLifecycleHelpers.js')
+  const { createPositionOwner } = require('../src/main/positionOwner.js')
+  const { createMovementInvariantModel } = await import('../src/renderer/src/movementInvariants.js')
+
+  // 1. Mandatory src + teleport detector in positionOwner
+  const teleports = []
+  const foreignWrites = []
+  const owner = createPositionOwner({
+    onTeleportLog: (info) => teleports.push(info),
+    onForeignDragWriteLog: (info) => foreignWrites.push(info),
+  })
+  owner.seed(400, 940, 'startup', 1000)
+  assert.throws(() => owner.setPosition(410, 940), /mandatory src/)
+
+  // 2. Tween & dispatch in flight at pickup
+  const q = createDropFallQueueManager()
+  q.enqueueMove(410, 940, false, 1)
+  const step = q.beginFlush({ isShuttingDown: false, isParked: false, hidden: false, isStayPut: false })
+  assert.equal(step.action, 'flush')
+  const preDragSeq = q.getInFlightSeq()
+  const preDragEpoch = q.getMovementEpoch()
+
+  // Pickup starts drag: bumps movementEpoch, clears pending, starts drag session
+  q.onDragStartMode()
+  owner.beginDragSession(1050)
+  assert.equal(q.isEpochStale(preDragEpoch), true)
+  assert.equal(q.isSeqStale(preDragSeq), true)
+
+  // Late hyprctl dispatch from pre-drag epoch arrives -> dropped, never updates owner
+  const shouldApplyLateDispatch = !q.isSeqStale(preDragSeq) && !q.isEpochStale(preDragEpoch)
+  assert.equal(shouldApplyLateDispatch, false)
+  assert.equal(owner.getCurrent().x, 400)
+  assert.equal(foreignWrites.length, 0)
+
+  // Release ends drag session and allows drag-end position without teleport
+  owner.endDragSession()
+  owner.setPosition(700, 600, 'window:mode:mascot', { isDragging: true, nowMs: 1200 })
+  assert.equal(teleports.length, 0)
+  assert.equal(owner.getCurrent().x, 700)
+
+  // 3. Drag start from walk, run, and sit (idle) in invariant model
+  for (const startMode of ['walk', 'run', 'sit']) {
+    const m = createMovementInvariantModel({ legacyMode: false })
+    if (startMode === 'walk' || startMode === 'run') {
+      assert.equal(m.applyEvent({ type: 'start_roam', anim: startMode, targetX: 900, dtMs: 50 }), null)
+    }
+    assert.equal(m.applyEvent({ type: 'drag_start', dtMs: 16 }), null)
+    const st = m.getState()
+    assert.equal(st.dragging, true)
+    assert.equal(st.isTranslating, false)
+    assert.equal(st.drawnAnim, 'drag')
+    console.log(`[drag-sim] startFrom=${startMode} dragging=${st.dragging} translating=${st.isTranslating} drawn=${st.drawnAnim}`)
+  }
 })

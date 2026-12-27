@@ -826,3 +826,301 @@ export function createSpeedRampController({
     getState: () => ({ currentSpeed, targetSpeed, currentAnim, lastRampStartAtMs }),
   }
 }
+
+// ── Weighted Dog Behaviour State Machine Config (tunable) ────────────────────
+// Uses only real dog poses from dog-sprite/anims/anims.json:
+// Moving (~40%): walk (mostly), trot (some), run (rare)
+// Standing actions (~35%): sniff (headtilt pause), headtilt, stretch, playbow, bark
+// Sitting/resting (~25%): sitwag (5-15 s, never two in a row), idle (<= 8 s)
+export const DOG_BEHAVIOR_CONFIG = {
+  maxConsecutiveSameState: 2,
+  maxAwakeDwellMs: 15000,
+  longWalkThresholdMs: 4200,
+  states: {
+    idle: {
+      category: 'rest',
+      anim: 'idle',
+      dwellMs: [2000, 6500],
+      minRoomPx: 0,
+      cooldownMs: 2500,
+      maxConsecutive: 1,
+      transitions: { walk: 38, trot: 16, run: 5, sniff: 14, headtilt: 11, stretch: 7, playbow: 5, sitwag: 2, bark: 2 },
+    },
+    sitwag: {
+      category: 'rest',
+      anim: 'sitwag',
+      dwellMs: [5000, 15000],
+      minRoomPx: 0,
+      cooldownMs: 12000,
+      maxConsecutive: 1,
+      transitions: { walk: 34, trot: 14, run: 4, sniff: 15, headtilt: 13, stretch: 9, playbow: 7, bark: 4 },
+    },
+    sniff: {
+      category: 'action',
+      anim: 'headtilt',
+      dwellMs: [2000, 3600],
+      minRoomPx: 0,
+      cooldownMs: 3500,
+      maxConsecutive: 1,
+      transitions: { walk: 36, trot: 16, run: 5, headtilt: 13, stretch: 10, playbow: 8, sitwag: 5, idle: 5, bark: 2 },
+    },
+    headtilt: {
+      category: 'action',
+      anim: 'headtilt',
+      dwellMs: [2200, 3900],
+      minRoomPx: 0,
+      cooldownMs: 4500,
+      maxConsecutive: 1,
+      transitions: { walk: 34, trot: 16, run: 5, sniff: 13, playbow: 12, stretch: 8, sitwag: 5, idle: 5, bark: 2 },
+    },
+    playbow: {
+      category: 'action',
+      anim: 'playbow',
+      dwellMs: [2200, 3800],
+      minRoomPx: 0,
+      cooldownMs: 6500,
+      maxConsecutive: 1,
+      transitions: { trot: 30, walk: 28, run: 10, sniff: 10, headtilt: 8, bark: 6, sitwag: 4, idle: 4 },
+    },
+    stretch: {
+      category: 'action',
+      anim: 'stretch',
+      dwellMs: [2400, 4200],
+      minRoomPx: 0,
+      cooldownMs: 7500,
+      maxConsecutive: 1,
+      transitions: { walk: 36, trot: 14, sniff: 14, headtilt: 12, playbow: 8, sitwag: 6, idle: 8, bark: 2 },
+    },
+    bark: {
+      category: 'action',
+      anim: 'bark',
+      dwellMs: [1800, 3000],
+      minRoomPx: 0,
+      cooldownMs: 10000,
+      maxConsecutive: 1,
+      transitions: { walk: 30, trot: 20, sniff: 14, headtilt: 14, playbow: 8, sitwag: 6, idle: 8 },
+    },
+    walk: {
+      category: 'move',
+      anim: 'walk',
+      speedPxS: DOG_WALK_SPEED_PX_S,
+      dwellMs: [2800, 5800],
+      minRoomPx: 50,
+      cooldownMs: 0,
+      maxConsecutive: 2,
+      transitions: { sniff: 18, headtilt: 16, stretch: 11, playbow: 9, sitwag: 10, idle: 10, trot: 14, walk: 5, bark: 4, run: 3 },
+    },
+    trot: {
+      category: 'move',
+      anim: 'trot',
+      speedPxS: DOG_TROT_SPEED_PX_S,
+      dwellMs: [2400, 4600],
+      minRoomPx: 110,
+      cooldownMs: 3500,
+      maxConsecutive: 1,
+      transitions: { sniff: 18, headtilt: 16, walk: 20, playbow: 10, stretch: 8, sitwag: 12, idle: 8, run: 4, bark: 4 },
+    },
+    run: {
+      category: 'move',
+      anim: 'run',
+      speedPxS: DOG_RUN_SPEED_PX_S,
+      dwellMs: [1800, 3400],
+      minRoomPx: 260,
+      cooldownMs: 16000,
+      maxConsecutive: 1,
+      // Rest after a run
+      transitions: { sitwag: 38, idle: 24, sniff: 14, headtilt: 14, stretch: 10 },
+    },
+  },
+}
+
+/**
+ * Pure weighted dog behaviour state machine.
+ */
+export function createDogBehaviorStateMachine({
+  config = DOG_BEHAVIOR_CONFIG,
+  nowMs = 0,
+  initialState = 'idle',
+} = {}) {
+  let currentState = config.states[initialState] ? initialState : 'idle'
+  let consecutiveCount = 1
+  let lastWalkDurationMs = 0
+  const lastEndedAt = new Map()
+
+  function pickNext({
+    now = nowMs,
+    dogX = 500,
+    minX = 80,
+    maxX = 1840,
+    rand = Math.random,
+  } = {}) {
+    const prevState = currentState
+    const curCfg = config.states[currentState] || config.states.idle
+    lastEndedAt.set(currentState, now)
+    const roomLeft = Math.max(0, dogX - minX)
+    const roomRight = Math.max(0, maxX - dogX)
+    const maxRoom = Math.max(roomLeft, roomRight)
+    const blockLongWalkRepeat =
+      prevState === 'walk' && lastWalkDurationMs >= (config.longWalkThresholdMs || 4200)
+
+    const entries = Object.entries(curCfg.transitions || {})
+    const candidates = []
+    let totalWeight = 0
+
+    for (const [nextId, weight] of entries) {
+      const nextCfg = config.states[nextId]
+      if (!nextCfg || weight <= 0) continue
+      const maxConsec = nextCfg.maxConsecutive ?? config.maxConsecutiveSameState ?? 2
+      if (nextId === currentState && consecutiveCount >= maxConsec) {
+        continue
+      }
+      if (nextId === 'walk' && blockLongWalkRepeat) {
+        continue
+      }
+      if ((nextCfg.minRoomPx || 0) > maxRoom) continue
+      const lastAt = lastEndedAt.get(nextId)
+      if (nextId !== currentState && lastAt != null && (now - lastAt) < (nextCfg.cooldownMs || 0)) {
+        continue
+      }
+      candidates.push({ id: nextId, cfg: nextCfg, weight })
+      totalWeight += weight
+    }
+
+    let chosen = candidates[0] || { id: 'idle', cfg: config.states.idle }
+    if (totalWeight > 0) {
+      let r = rand() * totalWeight
+      for (const c of candidates) {
+        r -= c.weight
+        if (r <= 0) {
+          chosen = c
+          break
+        }
+      }
+    }
+
+    if (chosen.id === currentState) {
+      consecutiveCount += 1
+    } else {
+      currentState = chosen.id
+      consecutiveCount = 1
+    }
+
+    const [minDwell, maxDwell] = chosen.cfg.dwellMs || [3000, 6000]
+    const rawDwell = Math.round(minDwell + rand() * (maxDwell - minDwell))
+    const dwellCap = chosen.id === 'idle' ? 8000 : (config.maxAwakeDwellMs || 15000)
+    const dwellMs = Math.min(dwellCap, Math.max(500, rawDwell))
+    if (chosen.id === 'walk') {
+      lastWalkDurationMs = dwellMs
+    } else {
+      lastWalkDurationMs = 0
+    }
+
+    let targetX = dogX
+    let dir = 'right'
+    if (chosen.cfg.category === 'move') {
+      const speed = chosen.cfg.speedPxS || DOG_WALK_SPEED_PX_S
+      const desiredDist = Math.round(speed * (dwellMs / 1000))
+      const preferRight = roomRight >= (chosen.cfg.minRoomPx || 50)
+      const preferLeft = roomLeft >= (chosen.cfg.minRoomPx || 50)
+      if (preferRight && preferLeft) {
+        dir = rand() < 0.5 ? 'left' : 'right'
+      } else if (preferRight) {
+        dir = 'right'
+      } else {
+        dir = 'left'
+      }
+      const rawTarget = dir === 'left' ? dogX - desiredDist : dogX + desiredDist
+      targetX = Math.round(Math.max(minX, Math.min(maxX, rawTarget)))
+    }
+
+    return {
+      prevState,
+      state: chosen.id,
+      category: chosen.cfg.category,
+      anim: chosen.cfg.anim,
+      dwellMs,
+      speedPxS: chosen.cfg.speedPxS || 0,
+      targetX,
+      dir,
+    }
+  }
+
+  return {
+    pickNext,
+    getState: () => ({ currentState, consecutiveCount, lastWalkDurationMs }),
+  }
+}
+
+/**
+ * Deterministic 60-minute awake simulation for reporting time shares, transitions/min,
+ * and longest stretches across user profiles.
+ */
+export function simulateDogBehavior60Min({
+  profile = 'idle_awake',
+  seed = 0xD062026,
+  totalMs = 60 * 60 * 1000,
+} = {}) {
+  let a = seed >>> 0
+  const rand = () => {
+    a |= 0
+    a = (a + 0x6d2b79f5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+
+  const sm = createDogBehaviorStateMachine({ nowMs: 0 })
+  const timeByState = {}
+  const maxStretchByState = {}
+  let now = 0
+  let dogX = 900
+  const minX = 80
+  const maxX = 1840
+  let transitions = 0
+
+  while (now < totalMs) {
+    // Under typing profile, periodic brief typing reactions (10% of steps) pause autonomous move
+    if (profile === 'constantly_typing' && rand() < 0.08) {
+      const typingMs = 1500
+      timeByState.typing = (timeByState.typing || 0) + typingMs
+      maxStretchByState.typing = Math.max(maxStretchByState.typing || 0, typingMs)
+      now += typingMs
+      transitions += 1
+      continue
+    }
+    const step = sm.pickNext({ now, dogX, minX, maxX, rand })
+    const actualMs = Math.min(step.dwellMs, totalMs - now)
+    timeByState[step.state] = (timeByState[step.state] || 0) + actualMs
+    maxStretchByState[step.state] = Math.max(maxStretchByState[step.state] || 0, actualMs)
+    if (step.category === 'move') {
+      dogX = step.targetX
+    }
+    now += actualMs
+    transitions += 1
+  }
+
+  const shares = {}
+  for (const [k, ms] of Object.entries(timeByState)) {
+    shares[k] = Number(((ms / totalMs) * 100).toFixed(1))
+  }
+  const moveShare = Number(((
+    ((timeByState.walk || 0) + (timeByState.trot || 0) + (timeByState.run || 0)) / totalMs
+  ) * 100).toFixed(1))
+  const actionShare = Number(((
+    ((timeByState.sniff || 0) + (timeByState.headtilt || 0) + (timeByState.playbow || 0) + (timeByState.stretch || 0) + (timeByState.bark || 0)) / totalMs
+  ) * 100).toFixed(1))
+  const restShare = Number(((
+    ((timeByState.sitwag || 0) + (timeByState.idle || 0)) / totalMs
+  ) * 100).toFixed(1))
+
+  return {
+    profile,
+    transitionsPerMin: Number((transitions / (totalMs / 60000)).toFixed(2)),
+    moveSharePct: moveShare,
+    actionSharePct: actionShare,
+    restSharePct: restShare,
+    sharesPct: shares,
+    maxStretchMs: maxStretchByState,
+    longestIdleMs: maxStretchByState.idle || 0,
+  }
+}

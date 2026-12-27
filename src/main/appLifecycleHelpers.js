@@ -233,6 +233,7 @@ function createDropFallQueueManager() {
   let moveInFlight = false
   let latestSeq = 0
   let inFlightSeq = 0
+  let movementEpoch = 1
 
   return {
     recordUserDrop(catX, catY, nowMs = Date.now()) {
@@ -245,6 +246,7 @@ function createDropFallQueueManager() {
       lastUserDragDrop = null
       pendingMove = null
       latestSeq++
+      movementEpoch++
     },
     setDropFallState(active, { abort = false } = {}) {
       isDropFallActive = Boolean(active)
@@ -269,9 +271,16 @@ function createDropFallQueueManager() {
     clearPendingOnly() {
       pendingMove = null
       latestSeq++
+      movementEpoch++
     },
     isSeqStale(seq) {
       return Number.isFinite(seq) && seq < latestSeq
+    },
+    getMovementEpoch() {
+      return movementEpoch
+    },
+    isEpochStale(epoch) {
+      return Number.isFinite(epoch) && epoch !== movementEpoch
     },
     getLatestSeq() {
       return latestSeq
