@@ -13,8 +13,6 @@ import {
   chooseMovementAnimForSpeed,
   createDogBehaviorStateMachine,
   canRunZoomies,
-  nextZoomiesDelayMs,
-  planZoomiesRun,
   evaluateDogReactionCooldown,
   getSleepFreezeDelayMs,
   computeEffectiveIdlePaused,
@@ -552,10 +550,12 @@ export default function Mascot({
   const calmUntilRef = useRef(0)
   const callWalkTimeoutRef = useRef(null)
 
-  // Dog behavior refs (persistent state machine, zoomies, reactions)
+  // Dog behavior refs (persistent state machine, active zoomies, reactions)
   const dogSmRef = useRef(null)
-  const zoomiesTimeoutRef = useRef(null)
-  const zoomiesPantTimeoutRef = useRef(null)
+  const activeZoomiesRef = useRef(null)
+  const cancelActiveZoomiesRef = useRef(null)
+  const isSystemIdleRef = useRef(Boolean(isSystemIdle))
+  isSystemIdleRef.current = Boolean(isSystemIdle)
   const lastDogHeadTiltRef = useRef(0)
   const lastDogPlayBowRef = useRef(0)
   const prevCompanionIdRef = useRef(companion.id)
@@ -1414,6 +1414,19 @@ export default function Mascot({
         }
       }
 
+      if (
+        companionRef.current.id === 'dog' &&
+        nextPose === 'idle' &&
+        poseRef.current === 'idle'
+      ) {
+        const wakeRes = dogSmRef.current?.scheduleWakeZoomie({
+          now: Date.now(),
+          enabled: settingsRef.current?.dogZoomies !== false,
+        })
+        if (wakeRes?.scheduled) {
+          console.log(`[zoomies] wake-scheduled delay_ms=${wakeRes.delayMs}`)
+        }
+      }
       if (
         companionRef.current.id !== 'dog' &&
         nextPose === 'idle' &&
@@ -3446,6 +3459,7 @@ export default function Mascot({
       if (['eat', 'drink', 'pet', 'purr', 'play', 'toyplay'].includes(poseRef.current)) {
         return
       }
+      cancelActiveZoomiesRef.current?.('typing')
 
       // Keep events for 1000ms for rate calculation
       typingEventsRef.current = typingEventsRef.current.filter(t => now - t < 1000)
@@ -3947,11 +3961,21 @@ export default function Mascot({
 
     if (companionRef.current.id === 'dog') {
       if (!dogSmRef.current) {
-        dogSmRef.current = createDogBehaviorStateMachine({ nowMs: Date.now(), initialState: poseRef.current || 'idle' })
+        dogSmRef.current = createDogBehaviorStateMachine({
+          nowMs: Date.now(),
+          initialState: poseRef.current || 'idle',
+          developerMode: isDebugRef.current,
+        })
+      } else {
+        dogSmRef.current.setDeveloperMode(isDebugRef.current, { now: Date.now() })
       }
       const dogSm = dogSmRef.current
       const runDogStep = () => {
         if (gen !== roamGenRef.current) return
+        if (activeZoomiesRef.current) {
+          later(runDogStep, 500)
+          return
+        }
         if (pausedRef.current || roamBlockedRef.current || stayPutRef.current || effectiveIdlePausedRef.current || escalationDecisionRef.current?.canPester || draggingRef.current || dragPointerDownRef.current || poseRef.current === 'sleep' || activeCallIdRef.current != null || walkTweenRef.current || isCareActionRef.current) {
           later(runDogStep, 1500)
           return
@@ -3965,14 +3989,96 @@ export default function Mascot({
           later(runDogStep, 500)
           return
         }
+        const speedFactor = typeof catAnimationSpeedRef.current === 'number'
+          ? catAnimationSpeedRef.current
+          : (SPEED_FACTORS[catAnimationSpeedRef.current] || 1)
+        const zoomiesAllowed = canRunZoomies({
+          enabled: settingsRef.current?.dogZoomies !== false,
+          capability: Boolean(companionRef.current.capabilities?.zoomies),
+          isAwake: poseRef.current !== 'sleep',
+          isIdle: !oneShotPoseRef.current && !walkTweenRef.current && !activeMoveHandleRef.current,
+          isTyping: poseRef.current === 'typing' || poseRef.current === 'typingfast',
+          isMusicPlaying: mediaPlayingRef.current,
+          chatOpen: chatStateRef.current !== 'idle',
+          hasActiveCard: activeCardTierRef.current !== 'none',
+          isTreatment: isBigTreatmentRef.current,
+          isStayPut: stayPutRef.current,
+          isPaused: pausedRef.current,
+          isLocked: Boolean(isSystemIdleRef.current),
+          isDragging: draggingRef.current || dragPointerDownRef.current,
+          isFalling: fallingRef.current || Boolean(fallRafRef.current),
+        })
         const step = dogSm.pickNext({
           now: Date.now(),
           dogX: posRef.current.x,
           minX: geom.minCatX,
           maxX: geom.maxCatX,
+          zoomiesAllowed,
+          walkSpeedPxPerSec: DOG_WALK_SPEED_PX_S * speedFactor,
         })
         console.log(`[dog-state] ${step.prevState} -> ${step.state}, duration=${step.dwellMs}ms`)
-        if (step.category === 'move') {
+        if (step.state === 'zoomies') {
+          activeZoomiesRef.current = { phase: 'run', gen }
+          console.log(`[zoomies] start reason=${step.zoomiesReason} from=${Math.round(posRef.current.x)} to=${step.targetX} speed=${Math.round(step.speedPxS)} next_ms=${step.nextIntervalMs}`)
+          cancelIdleAndOneShotRef.current?.()
+          performMovementRef.current?.({
+            gen,
+            anim: 'run',
+            distanceOrTarget: { targetX: step.targetX },
+            forcedDir: step.dir,
+            speedRange: [step.speedPxS, step.speedPxS],
+            kind: 'roam',
+            onArrive: () => {
+              if (gen !== roamGenRef.current || !activeZoomiesRef.current) return
+              const stillAllowed = canRunZoomies({
+                enabled: settingsRef.current?.dogZoomies !== false,
+                capability: Boolean(companionRef.current.capabilities?.zoomies),
+                isAwake: poseRef.current !== 'sleep',
+                isIdle: true,
+                isTyping: poseRef.current === 'typing' || poseRef.current === 'typingfast',
+                isMusicPlaying: mediaPlayingRef.current,
+                chatOpen: chatStateRef.current !== 'idle',
+                hasActiveCard: activeCardTierRef.current !== 'none',
+                isTreatment: isBigTreatmentRef.current,
+                isStayPut: stayPutRef.current,
+                isPaused: pausedRef.current,
+                isLocked: Boolean(isSystemIdleRef.current),
+                isDragging: draggingRef.current || dragPointerDownRef.current,
+                isFalling: fallingRef.current || Boolean(fallRafRef.current),
+              })
+              if (!stillAllowed) {
+                cancelActiveZoomiesRef.current?.('blocked_on_arrive')
+                later(runDogStep, 1500)
+                return
+              }
+              activeZoomiesRef.current = { phase: 'pant', gen }
+              poseRef.current = 'sitwag'
+              setPose('sitwag')
+              console.log(`[dog-state] zoomies -> sitwag, duration=${step.pantDurationMs}ms`)
+              later(() => {
+                if (gen !== roamGenRef.current || activeZoomiesRef.current?.phase !== 'pant') return
+                activeZoomiesRef.current = null
+                if (poseRef.current === 'sitwag') {
+                  poseRef.current = 'idle'
+                  setPose('idle')
+                }
+                dogSm.recordZoomiesCompleted({ now: Date.now() })
+                console.log('[zoomies] end reason=completed')
+                later(runDogStep, randBetween(400, 900))
+              }, step.pantDurationMs)
+            },
+            onAbort: () => {
+              if (activeZoomiesRef.current) {
+                activeZoomiesRef.current = null
+                dogSm.cancelZoomies({ now: Date.now() })
+                console.log('[zoomies] cancel reason=move_aborted')
+              }
+              if (gen === roamGenRef.current) {
+                later(runDogStep, 1500)
+              }
+            },
+          })
+        } else if (step.category === 'move') {
           const dist = Math.abs(step.targetX - posRef.current.x)
           if (dist < 40) {
             later(runDogStep, 600)
@@ -4860,6 +4966,7 @@ export default function Mascot({
   useEffect(() => {
     stayPutRef.current = stayPut
     if (stayPut) {
+      cancelActiveZoomiesRef.current?.('stay_put')
       if (walkTweenRef.current && !walkTweenRef.current.cancelling) {
         beginSmoothWalkStop('stay_put')
       }
@@ -4918,6 +5025,7 @@ export default function Mascot({
       }
       setIsHoveringHead(false)
       moodHandleShortcutCall()
+      cancelActiveZoomiesRef.current?.('call')
       const callId = payload?.callId ?? null
 
       // Preempt any active movement / roam / life chains cleanly
@@ -5403,6 +5511,7 @@ export default function Mascot({
     if (pausedRef.current || isBigTreatmentRef.current) return
     const wasTweenInFlight = Boolean(walkTweenRef.current || activeMoveHandleRef.current)
     const wasCallInFlight = Boolean(activeCallIdRef.current != null || walkTweenRef.current?.kind === 'call')
+    cancelActiveZoomiesRef.current?.('drag')
     movementEpochRef.current += 1
     window.api?.bumpMovementEpoch?.(movementEpochRef.current)
     if (wasCallInFlight) {
@@ -6949,10 +7058,8 @@ export default function Mascot({
 
     clearTimeout(knockoffDelayTimeoutRef.current)
     knockoffDelayTimeoutRef.current = null
-    clearTimeout(zoomiesTimeoutRef.current)
-    zoomiesTimeoutRef.current = null
-    clearTimeout(zoomiesPantTimeoutRef.current)
-    zoomiesPantTimeoutRef.current = null
+    cancelActiveZoomiesRef.current?.('companion_switch')
+    dogSmRef.current = null
 
     cancelIdleAndOneShotRef.current?.()
     if (walkTweenRef.current || activeMoveHandleRef.current) {
@@ -6989,84 +7096,62 @@ export default function Mascot({
     )
   }, [companion.id, isDebug])
 
-  // Dog zoomies scheduler is disabled while the unified dog state machine owns dog scheduling.
+  // Single cancellation helper for zoomies run/pant (reused by all blockers)
+  const cancelActiveZoomies = useCallback((reason = 'cancelled') => {
+    const active = activeZoomiesRef.current
+    if (!active) return false
+    activeZoomiesRef.current = null
+    if (roamTimeoutRef.current) {
+      clearTimeout(roamTimeoutRef.current)
+      roamTimeoutRef.current = null
+    }
+    if (active.phase === 'run' && walkTweenRef.current) {
+      clearWalkTweenRef.current?.({ reason: `zoomies_${reason}`, resetPose: true })
+    }
+    if (active.phase === 'pant' && poseRef.current === 'sitwag') {
+      poseRef.current = 'idle'
+      setPose('idle')
+    }
+    dogSmRef.current?.cancelZoomies({ now: Date.now() })
+    console.log(`[zoomies] cancel reason=${reason}`)
+    if (reason !== 'companion_switch' && reason !== 'call' && reason !== 'drag' && reason !== 'sleep' && reason !== 'stay_put' && reason !== 'chat' && reason !== 'card') {
+      setRoamEpoch((n) => n + 1)
+    }
+    return true
+  }, [])
+  cancelActiveZoomiesRef.current = cancelActiveZoomies
+
+  // Keep dog state machine dev mode in sync and cancel immediately on toggle-off / blockers
   useEffect(() => {
-    clearTimeout(zoomiesTimeoutRef.current)
-    zoomiesTimeoutRef.current = null
-    clearTimeout(zoomiesPantTimeoutRef.current)
-    zoomiesPantTimeoutRef.current = null
-    if (companion.id === 'dog' || !companion.capabilities?.zoomies || settings?.dogZoomies === false) {
-      return undefined
-    }
+    dogSmRef.current?.setDeveloperMode(isDebug, { now: Date.now() })
+  }, [isDebug])
 
-    let cancelled = false
-    const scheduleNext = () => {
-      if (cancelled) return
-      clearTimeout(zoomiesTimeoutRef.current)
-      zoomiesTimeoutRef.current = setTimeout(() => {
-        if (cancelled) return
-        const allowed = canRunZoomies({
-          enabled: settingsRef.current?.dogZoomies !== false,
-          capability: Boolean(companionRef.current.capabilities?.zoomies),
-          isAwake: poseRef.current !== 'sleep',
-          isIdle: poseRef.current === 'idle' && !oneShotPoseRef.current && !walkTweenRef.current,
-          isTyping: poseRef.current === 'typing' || poseRef.current === 'typingfast',
-          isMusicPlaying: mediaPlayingRef.current,
-          chatOpen: chatStateRef.current !== 'idle',
-          hasActiveCard: activeCardTierRef.current !== 'none',
-          isTreatment: isBigTreatmentRef.current,
-          isStayPut: stayPutRef.current,
-          isPaused: pausedRef.current,
-          isLocked: Boolean(isSystemIdle),
-          isDragging: draggingRef.current || dragPointerDownRef.current,
-          isFalling: fallingRef.current || Boolean(fallRafRef.current),
-        })
-        if (allowed && performMovementRef.current && !walkTweenRef.current && !activeMoveHandleRef.current) {
-          const geom = displayGeometryRef.current
-          const minX = geom?.minCatX ?? 80
-          const maxX = geom?.maxCatX ?? 1840
-          const speedFactor = SPEED_FACTORS[catAnimationSpeedRef.current] || 1
-          const plan = planZoomiesRun({
-            dogX: posRef.current.x,
-            minX,
-            maxX,
-            walkSpeedPxPerSec: DOG_WALK_SPEED_PX_S * speedFactor,
-            developerMode: isDebugRef.current,
-          })
-          cancelIdleAndOneShotRef.current?.()
-          performMovementRef.current({
-            anim: 'run',
-            distanceOrTarget: { targetX: plan.targetX },
-            forcedDir: plan.flipped ? 'left' : 'right',
-            speedRange: [plan.speedPxPerSec, plan.speedPxPerSec],
-            kind: 'roam',
-            onArrive: () => {
-              poseRef.current = 'sitwag'
-              setPose('sitwag')
-              clearTimeout(zoomiesPantTimeoutRef.current)
-              zoomiesPantTimeoutRef.current = setTimeout(() => {
-                zoomiesPantTimeoutRef.current = null
-                if (poseRef.current === 'sitwag') {
-                  poseRef.current = 'idle'
-                  setPose('idle')
-                }
-              }, plan.pantDurationMs)
-            },
-          })
-        }
-        scheduleNext()
-      }, nextZoomiesDelayMs(Math.random, isDebugRef.current))
+  useEffect(() => {
+    if (companion.id !== 'dog') return
+    if (settings?.dogZoomies === false) {
+      const hadActive = cancelActiveZoomies('toggle_off')
+      if (!hadActive) {
+        dogSmRef.current?.cancelZoomies({ now: Date.now() })
+        console.log('[zoomies] cancel reason=toggle_off')
+      }
     }
+  }, [companion.id, settings?.dogZoomies, cancelActiveZoomies])
 
-    scheduleNext()
-    return () => {
-      cancelled = true
-      clearTimeout(zoomiesTimeoutRef.current)
-      zoomiesTimeoutRef.current = null
-      clearTimeout(zoomiesPantTimeoutRef.current)
-      zoomiesPantTimeoutRef.current = null
-    }
-  }, [companion.id, companion.capabilities?.zoomies, settings?.dogZoomies, isSystemIdle])
+  useEffect(() => {
+    if (mediaPlaying) cancelActiveZoomies('music')
+  }, [mediaPlaying, cancelActiveZoomies])
+
+  useEffect(() => {
+    if (chatState !== 'idle') cancelActiveZoomies('chat')
+  }, [chatState, cancelActiveZoomies])
+
+  useEffect(() => {
+    if (isReminder || notificationVisible) cancelActiveZoomies('card')
+  }, [isReminder, notificationVisible, cancelActiveZoomies])
+
+  useEffect(() => {
+    if (pose === 'sleep') cancelActiveZoomies('sleep')
+  }, [pose, cancelActiveZoomies])
 
   useEffect(() => {
     if (window.api?.setEyeTrackingActive) {

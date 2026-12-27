@@ -87,6 +87,9 @@ export const ZOOMIES_SPEED_MULTIPLIER = 2.2
 export const ZOOMIES_MIN_DURATION_MS = 3000
 export const ZOOMIES_MAX_DURATION_MS = 6000
 export const ZOOMIES_PANT_DURATION_MS = 4000
+export const ZOOMIES_WAKE_CHANCE = 0.3
+export const ZOOMIES_WAKE_DELAY_MIN_MS = 5000
+export const ZOOMIES_WAKE_DELAY_MAX_MS = 15000
 export const DOG_REACTION_COOLDOWN_MS = 20000
 
 function randBetween(min, max, rand = Math.random) {
@@ -931,6 +934,18 @@ export const DOG_BEHAVIOR_CONFIG = {
       // Rest after a run
       transitions: { sitwag: 38, idle: 24, sniff: 14, headtilt: 14, stretch: 10 },
     },
+    zoomies: {
+      category: 'move',
+      anim: 'run',
+      speedPxS: DOG_RUN_SPEED_PX_S * ZOOMIES_SPEED_MULTIPLIER,
+      dwellMs: [ZOOMIES_MIN_DURATION_MS, ZOOMIES_MAX_DURATION_MS],
+      pantDurationMs: ZOOMIES_PANT_DURATION_MS,
+      minRoomPx: ZOOMIES_MIN_DISTANCE_PX,
+      cooldownMs: ZOOMIES_MIN_INTERVAL_MS,
+      maxConsecutive: 1,
+      // Pant counts as a sit: never sit right after it
+      transitions: { walk: 30, trot: 16, sniff: 20, headtilt: 18, stretch: 10, bark: 6 },
+    },
   },
 }
 
@@ -941,11 +956,63 @@ export function createDogBehaviorStateMachine({
   config = DOG_BEHAVIOR_CONFIG,
   nowMs = 0,
   initialState = 'idle',
+  developerMode = false,
+  rand: initRand = Math.random,
 } = {}) {
   let currentState = config.states[initialState] ? initialState : 'idle'
   let consecutiveCount = 1
   let lastWalkDurationMs = 0
+  let currentDevMode = Boolean(developerMode)
+  let nextZoomiesAtMs = nowMs + nextZoomiesDelayMs(initRand, currentDevMode)
+  let wakeZoomiePendingAtMs = null
   const lastEndedAt = new Map()
+
+  function setDeveloperMode(devMode, { now = Date.now(), rand = Math.random } = {}) {
+    const next = Boolean(devMode)
+    if (next === currentDevMode) return
+    currentDevMode = next
+    const maxNext = now + nextZoomiesDelayMs(rand, currentDevMode)
+    if (nextZoomiesAtMs > maxNext) {
+      nextZoomiesAtMs = maxNext
+    }
+  }
+
+  function scheduleWakeZoomie({ now = Date.now(), enabled = true, rand = Math.random } = {}) {
+    if (!enabled) {
+      wakeZoomiePendingAtMs = null
+      return { scheduled: false }
+    }
+    if (rand() < ZOOMIES_WAKE_CHANCE) {
+      const delayMs = Math.round(
+        ZOOMIES_WAKE_DELAY_MIN_MS + rand() * (ZOOMIES_WAKE_DELAY_MAX_MS - ZOOMIES_WAKE_DELAY_MIN_MS)
+      )
+      wakeZoomiePendingAtMs = now + delayMs
+      return { scheduled: true, delayMs, atMs: wakeZoomiePendingAtMs }
+    }
+    wakeZoomiePendingAtMs = null
+    return { scheduled: false }
+  }
+
+  function recordZoomiesCompleted({ now = Date.now(), rand = Math.random } = {}) {
+    // The 4 s pant counts as a sit: enter sitwag cooldown so no normal sit fires right after
+    currentState = 'sitwag'
+    consecutiveCount = 1
+    lastWalkDurationMs = 0
+    lastEndedAt.set('sitwag', now)
+    lastEndedAt.set('zoomies', now)
+    wakeZoomiePendingAtMs = null
+    nextZoomiesAtMs = now + nextZoomiesDelayMs(rand, currentDevMode)
+  }
+
+  function cancelZoomies({ now = Date.now(), rand = Math.random } = {}) {
+    wakeZoomiePendingAtMs = null
+    nextZoomiesAtMs = now + nextZoomiesDelayMs(rand, currentDevMode)
+    if (currentState === 'zoomies') {
+      currentState = 'idle'
+      consecutiveCount = 1
+      lastEndedAt.set('zoomies', now)
+    }
+  }
 
   function pickNext({
     now = nowMs,
@@ -953,7 +1020,42 @@ export function createDogBehaviorStateMachine({
     minX = 80,
     maxX = 1840,
     rand = Math.random,
+    zoomiesAllowed = false,
+    walkSpeedPxPerSec = DOG_WALK_SPEED_PX_S,
   } = {}) {
+    const wakeDue = wakeZoomiePendingAtMs !== null && now >= wakeZoomiePendingAtMs
+    const timerDue = now >= nextZoomiesAtMs
+    if (zoomiesAllowed && (wakeDue || timerDue)) {
+      const prevState = currentState
+      const zoomiesReason = wakeDue ? 'wake' : 'interval'
+      wakeZoomiePendingAtMs = null
+      nextZoomiesAtMs = now + nextZoomiesDelayMs(rand, currentDevMode)
+      currentState = 'zoomies'
+      consecutiveCount = 1
+      lastWalkDurationMs = 0
+      const plan = planZoomiesRun({
+        dogX,
+        minX,
+        maxX,
+        walkSpeedPxPerSec,
+        developerMode: currentDevMode,
+        rand,
+      })
+      return {
+        prevState,
+        state: 'zoomies',
+        category: 'move',
+        anim: 'run',
+        dwellMs: plan.durationMs,
+        speedPxS: plan.speedPxPerSec,
+        targetX: plan.targetX,
+        dir: plan.flipped ? 'left' : 'right',
+        pantDurationMs: plan.pantDurationMs,
+        zoomiesReason,
+        nextIntervalMs: plan.nextIntervalMs,
+      }
+    }
+
     const prevState = currentState
     const curCfg = config.states[currentState] || config.states.idle
     lastEndedAt.set(currentState, now)
@@ -1047,6 +1149,11 @@ export function createDogBehaviorStateMachine({
 
   return {
     pickNext,
+    setDeveloperMode,
+    scheduleWakeZoomie,
+    recordZoomiesCompleted,
+    cancelZoomies,
+    getZoomiesSchedule: () => ({ nextZoomiesAtMs, wakeZoomiePendingAtMs }),
     getState: () => ({ currentState, consecutiveCount, lastWalkDurationMs }),
   }
 }

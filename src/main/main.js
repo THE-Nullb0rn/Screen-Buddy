@@ -3400,6 +3400,7 @@ function createOverlayWindow() {
         message.startsWith('[walk-dom]') ||
         message.startsWith('[call]') ||
         message.startsWith('[dog-state]') ||
+        message.startsWith('[zoomies]') ||
         message.startsWith('[follow]') ||
         message.startsWith('[cursor]') ||
         message.startsWith('[idle]'))

@@ -114,6 +114,66 @@ test('Item 4: 60-minute dog behaviour simulation meets natural distribution and 
   }
 })
 
+test('Dog state machine zoomies: interval timing, wake 30% roll (5-15s), pant counts as sit, toggle off, and cancel', async () => {
+  const {
+    createDogBehaviorStateMachine,
+    ZOOMIES_MIN_INTERVAL_MS,
+    ZOOMIES_MAX_INTERVAL_MS,
+    ZOOMIES_DEV_MIN_INTERVAL_MS,
+    ZOOMIES_DEV_MAX_INTERVAL_MS,
+    ZOOMIES_PANT_DURATION_MS,
+    ZOOMIES_WAKE_DELAY_MIN_MS,
+    ZOOMIES_WAKE_DELAY_MAX_MS,
+  } = await import('../src/renderer/src/dogBehavior.js')
+
+  // Normal mode schedules 4-10 min
+  const smNormal = createDogBehaviorStateMachine({ nowMs: 1000, developerMode: false, rand: () => 0.5 })
+  const normalDelay = smNormal.getZoomiesSchedule().nextZoomiesAtMs - 1000
+  assert.ok(normalDelay >= ZOOMIES_MIN_INTERVAL_MS && normalDelay <= ZOOMIES_MAX_INTERVAL_MS)
+
+  // Developer mode schedules 20-40 s
+  const smDev = createDogBehaviorStateMachine({ nowMs: 1000, developerMode: true, rand: () => 0.0 })
+  const devDelay = smDev.getZoomiesSchedule().nextZoomiesAtMs - 1000
+  assert.equal(devDelay, ZOOMIES_DEV_MIN_INTERVAL_MS)
+  assert.ok(devDelay <= ZOOMIES_DEV_MAX_INTERVAL_MS)
+
+  // Toggle off (zoomiesAllowed=false) never picks zoomies even when due
+  const blocked = smDev.pickNext({ now: 25000, dogX: 900, zoomiesAllowed: false, rand: () => 0.5 })
+  assert.notEqual(blocked.state, 'zoomies')
+
+  // Due + allowed triggers zoomies with 4s pant
+  const z = smDev.pickNext({ now: 25000, dogX: 900, zoomiesAllowed: true, rand: () => 0.5 })
+  assert.equal(z.state, 'zoomies')
+  assert.equal(z.anim, 'run')
+  assert.equal(z.pantDurationMs, ZOOMIES_PANT_DURATION_MS)
+  assert.equal(z.zoomiesReason, 'interval')
+
+  // Completing zoomies records sitwag pant -> next step is NEVER sitwag
+  smDev.recordZoomiesCompleted({ now: 29000, rand: () => 0.5 })
+  assert.equal(smDev.getState().currentState, 'sitwag')
+  for (let i = 0; i < 20; i++) {
+    const afterPant = smDev.pickNext({ now: 29500, dogX: 900, zoomiesAllowed: false, rand: () => (i / 20) })
+    assert.notEqual(afterPant.state, 'sitwag', 'no normal sit right after zoomie pant')
+    smDev.recordZoomiesCompleted({ now: 29000, rand: () => 0.5 })
+  }
+
+  // Wake roll: 30% chance schedules 5-15 s later; 0.31 does not
+  const smWake = createDogBehaviorStateMachine({ nowMs: 0, developerMode: false, rand: () => 0.9 })
+  assert.equal(smWake.scheduleWakeZoomie({ now: 1000, enabled: false, rand: () => 0.0 }).scheduled, false)
+  assert.equal(smWake.scheduleWakeZoomie({ now: 1000, enabled: true, rand: () => 0.31 }).scheduled, false)
+  const scheduled = smWake.scheduleWakeZoomie({ now: 1000, enabled: true, rand: () => 0.1 })
+  assert.equal(scheduled.scheduled, true)
+  assert.ok(scheduled.delayMs >= ZOOMIES_WAKE_DELAY_MIN_MS && scheduled.delayMs <= ZOOMIES_WAKE_DELAY_MAX_MS)
+  const wakeZoom = smWake.pickNext({ now: scheduled.atMs + 1, dogX: 900, zoomiesAllowed: true, rand: () => 0.5 })
+  assert.equal(wakeZoom.state, 'zoomies')
+  assert.equal(wakeZoom.zoomiesReason, 'wake')
+
+  // Cancel clears pending zoomie state
+  smWake.cancelZoomies({ now: scheduled.atMs + 500, rand: () => 0.5 })
+  assert.equal(smWake.getState().currentState, 'idle')
+  assert.equal(smWake.getZoomiesSchedule().wakeZoomiePendingAtMs, null)
+})
+
 test('Item 5 & 6: Drag ghost guards present in Mascot.jsx and logRateLimiter caps repeated lines to 1/s with count', () => {
   const mascotSrc = fs.readFileSync(
     path.join(__dirname, '..', 'src', 'renderer', 'src', 'components', 'Mascot.jsx'),

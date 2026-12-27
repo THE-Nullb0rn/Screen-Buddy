@@ -204,6 +204,7 @@ async function loadRealMascotCallPath({ companionId = 'cat', startX = 300, drawn
     roamGenRef: { current: 0 },
     roamTimeoutRef: { current: null },
     cancelActiveLifeChainRef: { current: () => {} },
+    cancelActiveZoomiesRef: { current: (reason) => { events.zoomiesCancelled = events.zoomiesCancelled || []; events.zoomiesCancelled.push(reason) } },
     activeMoveHandleRef,
     walkTweenRef,
     activeCallIdRef,
