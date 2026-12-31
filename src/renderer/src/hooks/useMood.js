@@ -337,6 +337,26 @@ export function useMood({
     }
   }, [])
 
+  const handleNeedIgnored = useCallback((reactionType = 'sad') => {
+    if (!moodEnabledRef.current) return
+    const penalty = reactionType === 'annoyed' ? 10 : 6
+    setAffection((prev) => {
+      const next = Math.max(MOOD_CONSTANTS.STAT_MIN, prev - penalty)
+      affectionRef.current = next
+      return next
+    })
+    if (reactionType === 'annoyed') {
+      setIsAnnoyed(true)
+      isAnnoyedRef.current = true
+      if (annoyedTimeoutRef.current) clearTimeout(annoyedTimeoutRef.current)
+      annoyedTimeoutRef.current = setTimeout(() => {
+        setIsAnnoyed(false)
+        isAnnoyedRef.current = false
+      }, MOOD_CONSTANTS.ANNOYED_DURATION_MS)
+    }
+    saveMoodState(affectionRef.current, energyRef.current)
+  }, [saveMoodState])
+
   // Interaction handlers exposed to Mascot
   const handlePetStart = useCallback(() => {
     lastInteractionTimeRef.current = Date.now()
@@ -576,6 +596,7 @@ export function useMood({
     handleBodyClick,
     handleShortcutCall,
     handleChatReply,
+    handleNeedIgnored,
     addAffection,
     moodModifiers,
   }

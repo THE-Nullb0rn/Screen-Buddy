@@ -1,7 +1,6 @@
 import {
   evaluateMovementPermission,
   evaluateSoundPermission,
-  evaluateAnimationPermission,
   CARD_TIER,
 } from './priorityRules.js'
 
@@ -11,22 +10,24 @@ import {
  */
 
 export const NEED_NORMAL_THRESHOLDS = {
-  stage1Ms: 5 * 60 * 1000,
-  stage2Ms: 10 * 60 * 1000,
-  giveUpMs: 20 * 60 * 1000,
+  stage1Ms: 2 * 60 * 1000,
+  stage2Ms: 4 * 60 * 1000,
+  giveUpMs: 6 * 60 * 1000,
+  returnMs: 10 * 60 * 1000,
+  nextCardGapMs: 10 * 60 * 1000,
   stage1MeowMs: 60 * 1000,
   stage2MeowMs: 30 * 1000,
-  swatCooldownMs: 12 * 1000,
   cursorPollMs: 1500,
 }
 
 export const NEED_FAST_THRESHOLDS = {
-  stage1Ms: 15 * 1000,
-  stage2Ms: 30 * 1000,
-  giveUpMs: 60 * 1000,
-  stage1MeowMs: 8 * 1000,
-  stage2MeowMs: 6 * 1000,
-  swatCooldownMs: 4 * 1000,
+  stage1Ms: 10 * 1000,
+  stage2Ms: 20 * 1000,
+  giveUpMs: 30 * 1000,
+  returnMs: 50 * 1000,
+  nextCardGapMs: 30 * 1000,
+  stage1MeowMs: 5 * 1000,
+  stage2MeowMs: 4 * 1000,
   cursorPollMs: 1000,
 }
 
@@ -62,11 +63,12 @@ export function getNeedDurationRangeSec(rate = 'normal', fastTimings = false) {
 export function selectActiveNeedCard({
   isReminderActive = false,
   paused = false,
+  inCardGap = false,
   hungerReady = false,
   thirstReady = false,
   dueOrder = [],
 } = {}) {
-  if (paused || isReminderActive) return null
+  if (paused || isReminderActive || inCardGap) return null
   const ready = {
     hunger: Boolean(hungerReady),
     thirst: Boolean(thirstReady),
@@ -129,7 +131,6 @@ export function evaluateNeedEscalation({
   chatOpen = false,
   higherCardBlocking = false,
   meowEnabled = true,
-  swatEnabled = false,
   fastTimings = false,
 } = {}) {
   if (isQuitting) {
@@ -282,27 +283,14 @@ export function evaluateNeedEscalation({
     ? (rawStage === 'follow' ? thresholds.stage2MeowMs : thresholds.stage1MeowMs)
     : null
 
-  const swatAllowed = rawStage === 'follow' && evaluateAnimationPermission({
-    isQuitting,
-    isHidden,
-    isDragging,
-    isStayPut,
-    isAsleep,
-    chatOpen,
-    activeCard: needCardTier,
-    escalationCanPester: true,
-    escalationCanWalk: walkAllowed,
-    escalationCanSwat: Boolean(swatEnabled),
-    kind: 'escalation_swat',
-  }).allowed
-
+  // Escalation swat and jump are removed: keep only meow and walking to cursor.
   return {
     canCount: true,
     canPester: walkAllowed || Boolean(meowIntervalMs),
     stage: rawStage,
     meowIntervalMs,
     canWalk: walkAllowed,
-    canSwat: swatAllowed,
+    canSwat: false,
     blockReason: null,
   }
 }

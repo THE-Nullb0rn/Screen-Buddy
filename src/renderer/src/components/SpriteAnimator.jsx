@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react'
 import { COMPANION_LIST, getCompanion, resolveCompanionAnim } from '../companions/index.js'
+import { buildCareFramePlan } from '../movementInvariants.js'
 import './SpriteAnimator.css'
 
 const defaultCat = getCompanion('cat')
@@ -458,6 +459,7 @@ export function advanceFrameIndex(currentIdx, totalFrames, isLoop) {
  */
 export function useSpriteAnimation({
   animation = 'idle',
+  companionId = 'cat',
   assetKey,
   manifest = defaultCat.defaultManifest,
   stripConfig = null,
@@ -472,12 +474,19 @@ export function useSpriteAnimation({
   idlePaused = false,
 }) {
   const isStrip = Boolean(stripConfig)
+  const carePlan = (isStrip && (animation === 'eat' || animation === 'drink'))
+    ? buildCareFramePlan(companionId, animation, stripConfig?.fps || 3)
+    : null
   let totalFrames = 1
   let fps = 1
   let loop = true
   let frameDurations = null
 
-  if (isStrip) {
+  if (carePlan) {
+    totalFrames = carePlan.frames.length
+    fps = 1000 / Math.max(1, carePlan.frameDurationMs)
+    loop = false
+  } else if (isStrip) {
     totalFrames = stripConfig.frames || 1
     fps = (stripConfig.fps || 1) * (fpsMultiplier || 1)
     loop = propLoop !== undefined ? propLoop : (stripConfig.mode === 'loop')
@@ -727,7 +736,10 @@ export function useSpriteAnimation({
   }, [switchKey, idlePaused, fpsCap, isNumericSpeed])
 
   let currentFrame = activeFrameIndex
-  if (!isStrip) {
+  if (carePlan) {
+    const safeIdx = Math.min(activeFrameIndex, carePlan.frames.length - 1)
+    currentFrame = carePlan.frames[Math.max(0, safeIdx)] ?? 0
+  } else if (!isStrip) {
     const sheetAnimName = animation === 'idle-old' ? 'idle' : animation
     const baseConfig = manifest.animations[sheetAnimName] || manifest.animations.idle || { frames: [0] }
     const safeIdx = Math.min(activeFrameIndex, baseConfig.frames.length - 1)
@@ -1244,6 +1256,7 @@ export default function SpriteAnimator({
 
   const { currentFrame, cellWidth, cellHeight, columns } = useSpriteAnimation({
     animation: activeAsset.animName,
+    companionId: activeAsset.companionId || 'cat',
     assetKey: animationFrameKey,
     manifest,
     stripConfig: activeAsset.isStrip ? activeAsset.stripConfig : null,

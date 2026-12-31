@@ -463,6 +463,10 @@ export function evaluateAnimationPermission({
   isDropFalling = false,
   isStayPut = false,
   isAsleep = false,
+  isCareActive = false,
+  isWakingUp = false,
+  isReactionActive = false,
+  isTypingActive = false,
   typingWakeAllowed = false,
   chatOpen = false,
   activeCard = CARD_TIER.NONE,
@@ -474,6 +478,7 @@ export function evaluateAnimationPermission({
   if (isQuitting) return block('quitting', PRIORITY_LEVELS.QUIT)
   if (isHidden) return block('hidden', PRIORITY_LEVELS.HIDDEN)
 
+  // Priority 1: drag / fall
   if (kind === 'drag') {
     return isDragging ? allow(PRIORITY_LEVELS.DRAG_FALL) : block('not_dragging', PRIORITY_LEVELS.DRAG_FALL)
   }
@@ -484,6 +489,16 @@ export function evaluateAnimationPermission({
 
   if (isDragging) return block('dragging', PRIORITY_LEVELS.DRAG_FALL)
   if (isDropFalling) return block('falling', PRIORITY_LEVELS.DRAG_FALL)
+
+  // Priority 2: eat/drink care
+  if (isCareActive && kind !== 'care') {
+    return block('care_active', PRIORITY_LEVELS.CARDS)
+  }
+
+  // Priority 3: waking up
+  if (isWakingUp && kind !== 'care' && kind !== 'wakeup') {
+    return block('waking_up', PRIORITY_LEVELS.ASLEEP)
+  }
 
   if (
     isStayPut &&
@@ -496,7 +511,7 @@ export function evaluateAnimationPermission({
     return block('stay_put', PRIORITY_LEVELS.STAY_PUT)
   }
 
-  // Priority 5: sleep blocks lower layers except direct pet/care, call-cat hotkey, and successful typing wake rolls
+  // Sleep blocks lower layers except direct pet/care, call-cat hotkey, and successful typing wake rolls
   if (isAsleep) {
     if (kind === 'pet' || kind === 'care') {
       return allow(PRIORITY_LEVELS.ASLEEP)
@@ -507,7 +522,7 @@ export function evaluateAnimationPermission({
     }
   }
 
-  // Priority 6: chat open blocks cards/escalation, reactions, and idle life
+  // Chat open blocks cards/escalation, reactions, and idle life
   if (kind === 'chat') {
     return chatOpen ? allow(PRIORITY_LEVELS.CHAT_OPEN) : block('chat_closed', PRIORITY_LEVELS.CHAT_OPEN)
   }
@@ -518,15 +533,25 @@ export function evaluateAnimationPermission({
   const hasReminder = activeCard === CARD_TIER.REMINDER || activeCard === CARD_TIER.BIG_TREATMENT
   const hasNeed = activeCard === CARD_TIER.HUNGER || activeCard === CARD_TIER.THIRST
 
+  // Priority 4: sad/annoyed/reminder reaction
   if (kind === 'reminder') {
     return hasReminder ? allow(PRIORITY_LEVELS.CARDS) : block('no_reminder', PRIORITY_LEVELS.CARDS)
   }
   if (kind === 'care') {
     return hasReminder ? block('reminder_active', PRIORITY_LEVELS.CARDS) : allow(PRIORITY_LEVELS.CARDS)
   }
+  if (isReactionActive && kind !== 'reminder' && kind !== 'care' && kind !== 'reaction') {
+    return block('reaction_active', PRIORITY_LEVELS.CARDS)
+  }
   if (kind === 'pet') {
     return (hasReminder || hasNeed) ? block('card_active', PRIORITY_LEVELS.CARDS) : allow(PRIORITY_LEVELS.CARDS)
   }
+
+  // Priority 5: typing blocks escalation, call, idle life, roam, dog steps, zoomies, chase
+  if (isTypingActive && kind !== 'reaction_typing' && kind !== 'reminder' && kind !== 'care' && kind !== 'reaction') {
+    return block('typing_active', PRIORITY_LEVELS.REACTIONS)
+  }
+
   if (kind === 'escalation_walk' || kind === 'escalation_jump' || kind === 'escalation_swat') {
     if (hasReminder) return block('reminder_active', PRIORITY_LEVELS.CARDS)
     if (!hasNeed || !escalationCanPester || !escalationCanWalk) return block('escalation_inactive', PRIORITY_LEVELS.CARDS)

@@ -4,6 +4,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import {
   getNeedDurationRangeSec,
+  getNeedEscalationThresholds,
   selectActiveNeedCard,
   evaluateNeedEscalation,
 } from '../needEscalation'
@@ -94,6 +95,15 @@ export function useCatNeed({
     setRemainingSeconds(snoozeSec)
   }, [])
 
+  const handleGiveUp = useCallback((returnSec) => {
+    stateRef.current = 'IDLE'
+    setState('IDLE')
+    const fallbackSec = Math.max(1, Math.round(getNeedEscalationThresholds(fastTimingsRef.current).returnMs / 1000))
+    const nextSec = Number.isFinite(returnSec) && returnSec > 0 ? Math.round(returnSec) : fallbackSec
+    setTotalDuration(nextSec)
+    setRemainingSeconds(nextSec)
+  }, [])
+
   useEffect(() => {
     const wasEnabled = enabledRef.current
     enabledRef.current = enabled
@@ -149,6 +159,7 @@ export function useCatNeed({
     actionSignal,
     handleResolve,
     handleSnooze,
+    handleGiveUp,
     handleSleepChange,
   }
 }
@@ -164,6 +175,7 @@ export function useNeeds({
   isAsleep = false,
   chatState = 'idle',
   fastTimings = false,
+  onNeedIgnored = null,
 }) {
   const hungerEnabled = Boolean(settings?.hungerEnabled)
   const hungerNotify = settings?.hungerNotify !== false
@@ -207,6 +219,10 @@ export function useNeeds({
     })
   }, [hungerEnabled, hunger.state, thirstEnabled, thirst.state])
 
+  const [inCardGap, setInCardGap] = useState(false)
+  const cardGapTimerRef = useRef(null)
+  const prevActiveNeedCardRef = useRef(null)
+
   const cardsEnabled = settings?.notificationsEnabled !== false
   const hungerReady = Boolean(cardsEnabled && hungerEnabled && hungerNotify && hunger.state === 'ACTIVE')
   const thirstReady = Boolean(cardsEnabled && thirstEnabled && thirstNotify && thirst.state === 'ACTIVE')
@@ -214,6 +230,7 @@ export function useNeeds({
   const activeNeedCard = selectActiveNeedCard({
     isReminderActive,
     paused,
+    inCardGap,
     hungerReady,
     thirstReady,
     dueOrder,
@@ -223,70 +240,157 @@ export function useNeeds({
   const showThirst = activeNeedCard === 'thirst'
 
   const [escalationElapsed, setEscalationElapsed] = useState({ hunger: 0, thirst: 0 })
+  const escalationElapsedRef = useRef({ hunger: 0, thirst: 0 })
+  const givenUpCardRef = useRef({ hunger: false, thirst: false })
+  const ignoredCountRef = useRef({ hunger: 0, thirst: 0 })
 
   const activeNeedCardRef = useRef(activeNeedCard)
   activeNeedCardRef.current = activeNeedCard
   const pausedRef = useRef(paused)
   pausedRef.current = paused
+  const isAsleepRef = useRef(isAsleep)
+  isAsleepRef.current = isAsleep
   const chatStateRef = useRef(chatState)
   chatStateRef.current = chatState
   const isReminderActiveRef = useRef(isReminderActive)
   isReminderActiveRef.current = isReminderActive
+  const fastTimingsRef = useRef(fastTimings)
+  fastTimingsRef.current = fastTimings
+  const onNeedIgnoredRef = useRef(onNeedIgnored)
+  onNeedIgnoredRef.current = onNeedIgnored
+  const hungerGiveUpRef = useRef(hunger.handleGiveUp)
+  hungerGiveUpRef.current = hunger.handleGiveUp
+  const thirstGiveUpRef = useRef(thirst.handleGiveUp)
+  thirstGiveUpRef.current = thirst.handleGiveUp
+
+  const startNextCardGap = useCallback((kind, reason) => {
+    const gapMs = getNeedEscalationThresholds(fastTimingsRef.current).nextCardGapMs
+    const gapSec = Math.max(1, Math.round(gapMs / 1000))
+    if (cardGapTimerRef.current) {
+      clearTimeout(cardGapTimerRef.current)
+      cardGapTimerRef.current = null
+    }
+    setInCardGap(true)
+    console.log(`[needs] card_closed kind=${kind} reason=${reason} next_card_gap_s=${gapSec}`)
+    cardGapTimerRef.current = setTimeout(() => {
+      cardGapTimerRef.current = null
+      setInCardGap(false)
+      console.log(`[needs] card_gap_end after_s=${gapSec}`)
+    }, gapMs)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (cardGapTimerRef.current) {
+        clearTimeout(cardGapTimerRef.current)
+        cardGapTimerRef.current = null
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    const prev = prevActiveNeedCardRef.current
+    if (prev !== activeNeedCard) {
+      prevActiveNeedCardRef.current = activeNeedCard
+      if (activeNeedCard) {
+        console.log(`[needs] card_shown kind=${activeNeedCard}`)
+      }
+    }
+  }, [activeNeedCard])
 
   // Reset per-need escalation elapsed time whenever a need returns to IDLE
   useEffect(() => {
     if (hunger.state !== 'ACTIVE') {
+      escalationElapsedRef.current.hunger = 0
+      givenUpCardRef.current.hunger = false
       setEscalationElapsed((prev) => (prev.hunger === 0 ? prev : { ...prev, hunger: 0 }))
     }
   }, [hunger.state])
 
   useEffect(() => {
     if (thirst.state !== 'ACTIVE') {
+      escalationElapsedRef.current.thirst = 0
+      givenUpCardRef.current.thirst = false
       setEscalationElapsed((prev) => (prev.thirst === 0 ? prev : { ...prev, thirst: 0 }))
     }
   }, [thirst.state])
 
-  // Increment ignored time only while that card is visibly displayed and unblocked
+  // Increment ignored time only while that card is visibly displayed and unblocked (not paused, locked, fullscreen hidden, or asleep)
   useEffect(() => {
     const tick = setInterval(() => {
       const visibleNeed = activeNeedCardRef.current
-      if (!visibleNeed) return
+      if (!visibleNeed || givenUpCardRef.current[visibleNeed]) return
       const decision = evaluateNeedEscalation({
         activeNeed: visibleNeed,
         cardVisible: true,
         isHidden: pausedRef.current,
+        isAsleep: isAsleepRef.current,
         chatOpen: chatStateRef.current !== 'idle',
         higherCardBlocking: isReminderActiveRef.current,
+        fastTimings: fastTimingsRef.current,
       })
-      if (!decision.canCount) return
-      setEscalationElapsed((prev) => ({
-        ...prev,
-        [visibleNeed]: (prev[visibleNeed] || 0) + 1000,
-      }))
+      if (!decision.canCount || isAsleepRef.current) return
+      const thresholds = getNeedEscalationThresholds(fastTimingsRef.current)
+      const nextMs = (escalationElapsedRef.current[visibleNeed] || 0) + 1000
+      if (nextMs >= thresholds.giveUpMs) {
+        // Keep state updaters pure (StrictMode double-invokes them); guard give-up once per shown card.
+        givenUpCardRef.current[visibleNeed] = true
+        escalationElapsedRef.current[visibleNeed] = 0
+        const nextCount = (ignoredCountRef.current[visibleNeed] || 0) + 1
+        ignoredCountRef.current[visibleNeed] = nextCount
+        const reaction = nextCount >= 2 ? 'annoyed' : 'sad'
+        const returnSec = Math.max(1, Math.round(thresholds.returnMs / 1000))
+        setEscalationElapsed((prev) => (prev[visibleNeed] === 0 ? prev : { ...prev, [visibleNeed]: 0 }))
+        startNextCardGap(visibleNeed, 'given_up')
+        if (visibleNeed === 'hunger') {
+          hungerGiveUpRef.current?.(returnSec)
+        } else {
+          thirstGiveUpRef.current?.(returnSec)
+        }
+        console.log(`[needs] given_up kind=${visibleNeed} ignore_count=${nextCount} reaction=${reaction} return_in_s=${returnSec}`)
+        onNeedIgnoredRef.current?.({ kind: visibleNeed, count: nextCount, reaction, returnSec })
+        return
+      }
+      escalationElapsedRef.current[visibleNeed] = nextMs
+      setEscalationElapsed((prev) => ({ ...prev, [visibleNeed]: nextMs }))
     }, 1000)
 
     return () => clearInterval(tick)
-  }, [])
+  }, [startNextCardGap])
 
   const handleFeed = useCallback(() => {
+    ignoredCountRef.current.hunger = 0
+    escalationElapsedRef.current.hunger = 0
+    givenUpCardRef.current.hunger = false
     setEscalationElapsed((prev) => ({ ...prev, hunger: 0 }))
+    startNextCardGap('hunger', 'fed')
     hunger.handleResolve()
-  }, [hunger])
+  }, [hunger, startNextCardGap])
 
   const handleHungerSnooze = useCallback(() => {
+    escalationElapsedRef.current.hunger = 0
+    givenUpCardRef.current.hunger = false
     setEscalationElapsed((prev) => ({ ...prev, hunger: 0 }))
+    startNextCardGap('hunger', 'snooze')
     hunger.handleSnooze()
-  }, [hunger])
+  }, [hunger, startNextCardGap])
 
   const handleWater = useCallback(() => {
+    ignoredCountRef.current.thirst = 0
+    escalationElapsedRef.current.thirst = 0
+    givenUpCardRef.current.thirst = false
     setEscalationElapsed((prev) => ({ ...prev, thirst: 0 }))
+    startNextCardGap('thirst', 'watered')
     thirst.handleResolve()
-  }, [thirst])
+  }, [thirst, startNextCardGap])
 
   const handleThirstSnooze = useCallback(() => {
+    escalationElapsedRef.current.thirst = 0
+    givenUpCardRef.current.thirst = false
     setEscalationElapsed((prev) => ({ ...prev, thirst: 0 }))
+    startNextCardGap('thirst', 'snooze')
     thirst.handleSnooze()
-  }, [thirst])
+  }, [thirst, startNextCardGap])
 
   const handleSleepChange = useCallback((asleep) => {
     hunger.handleSleepChange(asleep)
@@ -306,6 +410,7 @@ export function useNeeds({
     waterSignal: thirst.actionSignal,
     activeNeedCard,
     activeEscalationElapsedMs,
+    ignoredCounts: ignoredCountRef.current,
     isAsleep,
     handleFeed,
     handleSnooze: handleHungerSnooze,

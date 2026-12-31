@@ -5,6 +5,55 @@
 
 export const MOVEMENT_ANIMS = new Set(['walk', 'trot', 'run'])
 
+/**
+ * Intro | loop | outro frame sequences (0-based indices converted from 1-based spec):
+ *   cat eat:   1,2 | loop 3,4,6 | outro 5,7,8   (6 s total)
+ *   cat drink: 1,2,3,4 | loop 5,6 | outro 7,8   (5 s total)
+ *   dog eat:   1 | loop 2,3 | outro 4,5,6       (6 s total)
+ *   dog drink: 1 | loop 2,3 | outro 4           (5 s total)
+ */
+export const CARE_SEQUENCE_CONFIG = {
+  cat: {
+    eat: { intro: [0, 1], loop: [2, 3, 5], outro: [4, 6, 7], durationMs: 6000 },
+    drink: { intro: [0, 1, 2, 3], loop: [4, 5], outro: [6, 7], durationMs: 5000 },
+  },
+  dog: {
+    eat: { intro: [0], loop: [1, 2], outro: [3, 4, 5], durationMs: 6000 },
+    drink: { intro: [0], loop: [1, 2], outro: [3], durationMs: 5000 },
+  },
+}
+
+/**
+ * Build the flat 0-based frame sequence and exact per-frame duration (ms) for eat/drink
+ * so the animation runs intro -> repeated loop -> outro and totals durationMs.
+ */
+export function buildCareFramePlan(companionId = 'cat', actionType = 'eat', fps = 3) {
+  const compCfg = CARE_SEQUENCE_CONFIG[companionId === 'dog' ? 'dog' : 'cat']
+  const seq = compCfg?.[actionType]
+  if (!seq) return null
+  const safeFps = Math.max(1, Number(fps) || 3)
+  const baseFrameMs = 1000 / safeFps
+  const fixedMs = (seq.intro.length + seq.outro.length) * baseFrameMs
+  const remainingMs = Math.max(baseFrameMs, seq.durationMs - fixedMs)
+  const loopCycleMs = seq.loop.length * baseFrameMs
+  const repeats = Math.max(1, Math.round(remainingMs / loopCycleMs))
+  const frames = [...seq.intro]
+  for (let i = 0; i < repeats; i++) {
+    frames.push(...seq.loop)
+  }
+  frames.push(...seq.outro)
+  const frameDurationMs = seq.durationMs / frames.length
+  return {
+    frames,
+    frameDurationMs,
+    durationMs: seq.durationMs,
+    intro: seq.intro,
+    loop: seq.loop,
+    outro: seq.outro,
+    repeats,
+  }
+}
+
 export const NON_INTERRUPTIBLE_ONCE_ANIMS = new Set([
   'wakeup',
   'land',

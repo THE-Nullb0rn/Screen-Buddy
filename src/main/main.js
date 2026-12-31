@@ -1690,6 +1690,12 @@ function installChatHotkeyFallback() {
         return
       }
 
+      if (chatInputOpen === 'reply') {
+        console.log('[main] Chat hotkey triggered while reply open — focusing follow-up input')
+        focusChatWindow()
+        return
+      }
+
       console.log('[main] Chat hotkey triggered; chatInputOpen=%s', chatInputOpen)
       mainWindow?.webContents.send('chat:open')
 
@@ -1959,6 +1965,11 @@ function triggerChatOpen(source = 'unknown') {
   }
   if (chatInputOpen === 'waiting') {
     console.log(`[chat] open ignored (${source}) — waiting for Gemini reply`)
+    return
+  }
+  if (chatInputOpen === 'reply') {
+    console.log(`[chat] open while reply (${source}) — focusing follow-up input`)
+    focusChatWindow()
     return
   }
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
@@ -3399,6 +3410,9 @@ function createOverlayWindow() {
         message.startsWith('[drag-dom]') ||
         message.startsWith('[walk-dom]') ||
         message.startsWith('[call]') ||
+        message.startsWith('[anim]') ||
+        message.startsWith('[wake]') ||
+        message.startsWith('[needs]') ||
         message.startsWith('[dog-state]') ||
         message.startsWith('[zoomies]') ||
         message.startsWith('[follow]') ||
@@ -5535,7 +5549,7 @@ function registerIpcHandlers() {
     if (state === 'idle') {
       pendingChatAttachment = null
     }
-    if (state === 'input') {
+    if (state === 'input' || state === 'reply') {
       try {
         if (bubbleWindow) {
           bubbleWindow.setFocusable(true);

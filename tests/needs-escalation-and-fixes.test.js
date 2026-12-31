@@ -285,11 +285,11 @@ test('evaluateNeedEscalation honors full priority hierarchy and escalation stage
     assert.equal(res.blockReason, expectedReason)
   }
 
-  // Stage 0 (0 - <5 min): initial, no pestering yet
+  // Stage 0 (0 - <2 min): initial, no pestering yet
   const s0 = evaluateNeedEscalation({
     activeNeed: 'hunger',
     cardVisible: true,
-    ignoredElapsedMs: 4 * 60 * 1000,
+    ignoredElapsedMs: 1 * 60 * 1000,
   })
   assert.equal(s0.stage, 'initial')
   assert.equal(s0.canCount, true)
@@ -345,7 +345,7 @@ test('evaluateNeedEscalation honors full priority hierarchy and escalation stage
   assert.equal(s2Swat.canPester, true)
   assert.equal(s2Swat.meowIntervalMs, null)
   assert.equal(s2Swat.canWalk, true)
-  assert.equal(s2Swat.canSwat, true)
+  assert.equal(s2Swat.canSwat, false)
 
   // Stage 3 (>= 20 min): gives up quietly while card stays
   const s3 = evaluateNeedEscalation({
@@ -370,6 +370,49 @@ test('evaluateNeedEscalation honors full priority hierarchy and escalation stage
   })
   assert.equal(s2Fast.stage, 'follow')
   assert.equal(s2Fast.meowIntervalMs, NEED_FAST_THRESHOLDS.stage2MeowMs)
+})
+
+test('Task A/D/E/F: priority order, exact eat/drink care sequences, dog sad/annoyed mapping, and BubbleApp reply focus fix', async () => {
+  const { evaluateAnimationPermission } = await import('../src/renderer/src/priorityRules.js')
+  const { buildCareFramePlan, CARE_SEQUENCE_CONFIG } = await import('../src/renderer/src/movementInvariants.js')
+  const { NEED_NORMAL_THRESHOLDS, NEED_FAST_THRESHOLDS } = await loadNeedEscalation()
+
+  // New thresholds: 2m / 4m / 6m / 10m (normal) and 10s / 20s / 30s / 50s (fast)
+  assert.equal(NEED_NORMAL_THRESHOLDS.stage1Ms, 2 * 60 * 1000)
+  assert.equal(NEED_NORMAL_THRESHOLDS.stage2Ms, 4 * 60 * 1000)
+  assert.equal(NEED_NORMAL_THRESHOLDS.giveUpMs, 6 * 60 * 1000)
+  assert.equal(NEED_NORMAL_THRESHOLDS.returnMs, 10 * 60 * 1000)
+  assert.equal(NEED_FAST_THRESHOLDS.giveUpMs, 30 * 1000)
+  assert.equal(NEED_FAST_THRESHOLDS.returnMs, 50 * 1000)
+
+  // Priority order gates
+  assert.equal(evaluateAnimationPermission({ isCareActive: true, kind: 'reaction_typing' }).blockReason, 'care_active')
+  assert.equal(evaluateAnimationPermission({ isWakingUp: true, kind: 'reaction_typing' }).blockReason, 'waking_up')
+  assert.equal(evaluateAnimationPermission({ isReactionActive: true, kind: 'reaction_typing' }).blockReason, 'reaction_active')
+  assert.equal(evaluateAnimationPermission({ isTypingActive: true, kind: 'idle_life' }).blockReason, 'typing_active')
+  assert.equal(evaluateAnimationPermission({ isTypingActive: true, kind: 'reaction_typing' }).allowed, true)
+  assert.equal(evaluateAnimationPermission({ isCareActive: true, kind: 'care' }).allowed, true)
+
+  // Exact eat/drink intro | loop | outro specs (0-based = 1-based - 1)
+  assert.deepEqual(CARE_SEQUENCE_CONFIG.cat.eat, { intro: [0, 1], loop: [2, 3, 5], outro: [4, 6, 7], durationMs: 6000 })
+  assert.deepEqual(CARE_SEQUENCE_CONFIG.cat.drink, { intro: [0, 1, 2, 3], loop: [4, 5], outro: [6, 7], durationMs: 5000 })
+  assert.deepEqual(CARE_SEQUENCE_CONFIG.dog.eat, { intro: [0], loop: [1, 2], outro: [3, 4, 5], durationMs: 6000 })
+  assert.deepEqual(CARE_SEQUENCE_CONFIG.dog.drink, { intro: [0], loop: [1, 2], outro: [3], durationMs: 5000 })
+  for (const [comp, action, expectedMs] of [['cat', 'eat', 6000], ['cat', 'drink', 5000], ['dog', 'eat', 6000], ['dog', 'drink', 5000]]) {
+    const plan = buildCareFramePlan(comp, action, comp === 'dog' ? 4 : 3)
+    assert.equal(Math.round(plan.frames.length * plan.frameDurationMs), expectedMs)
+  }
+
+  // Dog sad & annoyed both map to 'hungry'
+  const dogSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'src', 'companions', 'dog.js'), 'utf8')
+  assert.ok(dogSrc.includes("sad: { anim: 'hungry' }"))
+  assert.ok(dogSrc.includes("annoyed: { anim: 'hungry' }"))
+
+  // BubbleApp no longer auto-focuses followUpInputRef or sends chat:ready on reply
+  const bubbleSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'src', 'BubbleApp.jsx'), 'utf8')
+  const replyEffect = bubbleSrc.slice(bubbleSrc.indexOf("if (cardState?.chatState === 'reply')"), bubbleSrc.indexOf("setFollowUpText('')"))
+  assert.ok(!replyEffect.includes('followUpInputRef.current.focus()'))
+  assert.ok(!replyEffect.includes("window.api.bubble.action('chat:ready')"))
 })
 
 test('Stay put check-ins compute delays, format elapsed text, and honor skip guards', async () => {
@@ -446,4 +489,46 @@ test('settings validates thirst and ignored-need escalation keys in temporary us
     delete process.env.SCREEN_BUDDY_USER_DATA_DIR
     fs.rmSync(tempDir, { recursive: true, force: true })
   }
+})
+
+test('useHunger keeps escalation state updater pure and guards give-up once per card; Mascot wakes on media', () => {
+  const hungerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'src', 'hooks', 'useHunger.js'), 'utf8')
+  const mascotSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'src', 'components', 'Mascot.jsx'), 'utf8')
+
+  // Guard ref prevents double give-up per shown card before React re-renders to IDLE
+  assert.match(hungerSrc, /const givenUpCardRef = useRef\(\{ hunger: false, thirst: false \}\)/)
+  assert.match(hungerSrc, /if \(!visibleNeed \|\| givenUpCardRef\.current\[visibleNeed\]\) return/)
+  assert.match(hungerSrc, /givenUpCardRef\.current\[visibleNeed\] = true/)
+
+  // Pure state updaters only (StrictMode invokes updaters twice)
+  const updaterMatches = [...hungerSrc.matchAll(/setEscalationElapsed\(\(prev\) => ([\s\S]*?)\)\n/g)]
+  assert.ok(updaterMatches.length >= 2)
+  for (const m of updaterMatches) {
+    assert.ok(!m[1].includes('ignoredCountRef'), `Side effect in state updater: ${m[1]}`)
+    assert.ok(!m[1].includes('onNeedIgnoredRef'), `Side effect in state updater: ${m[1]}`)
+    assert.ok(!m[1].includes('GiveUpRef'), `Side effect in state updater: ${m[1]}`)
+    assert.ok(!m[1].includes('setTimeout'), `Side effect in state updater: ${m[1]}`)
+  }
+
+  // Music wakes sleeping pet with source='media' and sleep check stays blocked while music plays
+  assert.match(mascotSrc, /pendingWakeReasonRef\.current = 'media'[\s\S]{0,160}wakeTo\('idle', \(\) => \{\s*suppressWakeStretchRef\.current = false\s*\}, 'media'\)/)
+  assert.match(mascotSrc, /mediaPlaying:\s*Boolean\(mediaPlayingRef\.current\)/)
+})
+
+test('need cards enforce no-stacking gap, no escalation swat/jump, care bubble clear, and 5s calm cooldown', async () => {
+  const { selectActiveNeedCard, NEED_NORMAL_THRESHOLDS, NEED_FAST_THRESHOLDS } = await loadNeedEscalation()
+  assert.equal(NEED_NORMAL_THRESHOLDS.nextCardGapMs, 10 * 60 * 1000)
+  assert.equal(NEED_FAST_THRESHOLDS.nextCardGapMs, 30 * 1000)
+  assert.equal(selectActiveNeedCard({ hungerReady: true, thirstReady: true, inCardGap: true, dueOrder: ['hunger', 'thirst'] }), null)
+  assert.equal(selectActiveNeedCard({ hungerReady: true, thirstReady: true, inCardGap: false, dueOrder: ['thirst', 'hunger'] }), 'thirst')
+
+  const mascotSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'src', 'components', 'Mascot.jsx'), 'utf8')
+  const appSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'src', 'App.jsx'), 'utf8')
+  assert.match(mascotSrc, /export const NEED_POST_CALM_MS = 5000/)
+  assert.match(mascotSrc, /onClearRemark\?\.\(\)/)
+  assert.ok(!mascotSrc.includes('lastEscalationSwatAtRef'), 'escalation swat ref should be removed')
+  assert.ok(!mascotSrc.includes('lastEscalationJumpAtRef'), 'escalation jump ref should be removed')
+  assert.match(mascotSrc, /if \(activeNeedCard === 'hunger'\) \{\s*animationName = 'hungry'/)
+  assert.match(mascotSrc, /else if \(activeNeedCard === 'thirst'\) \{\s*animationName = 'thirsty'/)
+  assert.match(appSrc, /onClearRemark=\{\(\) => dismissRemark\(true\)\}/)
 })

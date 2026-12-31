@@ -674,7 +674,7 @@ describe('Phase 3: Priority rules exhaustive combinations & bypass prevention', 
 
     const bools = [false, true]
     const needs = [null, 'hunger', 'thirst']
-    const elapsedBuckets = [0, 16000, 31000] // fastTimings: initial, meow, follow
+    const elapsedBuckets = [0, 12000, 22000] // fastTimings: initial, meow, follow
 
     let count = 0
     for (const activeNeed of needs) {
@@ -1103,14 +1103,14 @@ describe('Phase 3: Priority rules exhaustive combinations & bypass prevention', 
     const baseEsc = evaluateNeedEscalation({
       activeNeed: 'hunger',
       cardVisible: true,
-      ignoredElapsedMs: 35000,
+      ignoredElapsedMs: 22000,
       isStayPut: false,
       meowEnabled: true,
       swatEnabled: true,
       fastTimings: true,
     })
     assert.equal(baseEsc.canWalk, true)
-    assert.equal(baseEsc.canSwat, true)
+    assert.equal(baseEsc.canSwat, false)
 
     // Stay put never suppresses reminder cards, hunger/thirst cards, or reminder sounds
     const stayPutCard = evaluateCardVisibility({

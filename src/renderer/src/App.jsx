@@ -134,6 +134,16 @@ export default function App() {
   const [nowPlayingVisible, setNowPlayingVisible] = useState(false)
 
   // ── Hunger & Thirst needs state ────────────────────────────────────────────
+  const [needIgnoredEvent, setNeedIgnoredEvent] = useState(null)
+  const triggerNeedExitRef = useRef(null)
+  const handleNeedIgnoredApp = useCallback((evt) => {
+    setNeedIgnoredEvent({ ...evt, seq: Date.now() })
+    if (evt?.kind === 'thirst') {
+      triggerNeedExitRef.current?.('thirst')
+    } else if (evt?.kind === 'hunger') {
+      triggerNeedExitRef.current?.('hunger')
+    }
+  }, [])
   const {
     hungerState,
     showHunger,
@@ -155,6 +165,7 @@ export default function App() {
     isAsleep,
     chatState,
     fastTimings,
+    onNeedIgnored: handleNeedIgnoredApp,
   })
   const [drinkSignal, setDrinkSignal] = useState(0)
   const [hungerLaterSignal, setHungerLaterSignal] = useState(0)
@@ -254,6 +265,7 @@ export default function App() {
       needExitTimersRef.current[key] = null
     }, 240)
   }, [])
+  triggerNeedExitRef.current = triggerNeedExit
 
   const handleFeedWithAnimation = useCallback(() => {
     triggerNeedExit('hunger')
@@ -347,7 +359,7 @@ export default function App() {
   const remarkDismissTimerRef = useRef(null)
   const remarkExitTimerRef = useRef(null)
 
-  const dismissRemark = useCallback(() => {
+  const dismissRemark = useCallback((immediate = false) => {
     if (remarkDismissTimerRef.current) {
       clearTimeout(remarkDismissTimerRef.current)
       remarkDismissTimerRef.current = null
@@ -357,7 +369,7 @@ export default function App() {
       remarkExitTimerRef.current = null
     }
 
-    if (settingsRef.current?.notificationAnimations === false) {
+    if (immediate || settingsRef.current?.notificationAnimations === false) {
       setRemarkVisible(false)
       setRemarkExiting(false)
       setRemarkText('')
@@ -377,6 +389,7 @@ export default function App() {
   const triggerRemark = useCallback((typeOrText) => {
     if (settingsRef.current?.notificationsEnabled === false) return
     if (settingsRef.current?.catRemarks === false) return
+    const isCareBubble = typeOrText === 'Yum!' || typeOrText === 'Cheers!'
     if (
       autoPausedRef.current ||
       dragFallStateRef.current.isDragging ||
@@ -384,8 +397,7 @@ export default function App() {
       isAsleepRef.current ||
       chatStateRef.current !== 'idle' ||
       isReminderActiveRef.current ||
-      showHungerRef.current ||
-      showThirstRef.current
+      (!isCareBubble && (showHungerRef.current || showThirstRef.current))
     ) {
       return
     }
@@ -408,10 +420,10 @@ export default function App() {
     setRemarkVisible(true)
     setRemarkExiting(false)
 
-    // Remark always auto-hides after ~4 seconds
+    // Care bubbles ("Yum!"/"Cheers!") are cleared immediately when care ends (safety cap 10 s); normal remarks ~4 s.
     remarkDismissTimerRef.current = setTimeout(() => {
       dismissRemark()
-    }, 4000)
+    }, isCareBubble ? 10000 : 4000)
   }, [dismissRemark])
 
   const triggerIndicatorRemark = useCallback((text) => {
@@ -1368,6 +1380,7 @@ export default function App() {
         thirstBehavior={settings.thirstBehavior || 'search-water'}
         activeNeedCard={activeNeedCard}
         activeEscalationElapsedMs={activeEscalationElapsedMs}
+        needIgnoredEvent={needIgnoredEvent}
         fastTimings={fastTimings}
         onSleepChange={handleSleepChangeCombined}
         pomodoroCelebrating={pomodoroCelebrating}
@@ -1412,6 +1425,7 @@ export default function App() {
         onLeftClickReact={() => playAppSound('meow_happy', { reason: 'click' })}
         onWakeUpClick={() => playAppSound('meow_happy', { isAsleep: false, reason: 'wake_click' })}
         onTriggerRemark={triggerRemark}
+        onClearRemark={() => dismissRemark(true)}
         onCallMeow={() => playAppSound('meow_happy', { isAsleep: false, reason: 'call' })}
         onLaunchMeow={() => playAppSound('meow_happy', { paused: false, isAsleep: false, reason: 'launch' })}
         developerMode={Boolean(settings.developerMode)}

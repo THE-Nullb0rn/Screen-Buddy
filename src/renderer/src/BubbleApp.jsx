@@ -70,7 +70,7 @@ export default function BubbleApp() {
       setCardState(state)
     })
     const offFocusInput = window.api.on('chat:focus-input', () => {
-      const el = chatInputRef.current
+      const el = chatStateRef.current === 'reply' ? followUpInputRef.current : chatInputRef.current
       if (el) {
         el.focus()
         const len = el.value.length
@@ -252,12 +252,7 @@ export default function BubbleApp() {
         setAttachmentPreview(null)
         setCaptureError(null)
         const timer = setTimeout(() => {
-          if (followUpInputRef.current) {
-            followUpInputRef.current.focus()
-            adjustFollowUpHeight()
-          }
-          window.api.bubble.action('chat:ready')
-          window.api.bubble.action('chat:reply-pause')
+          adjustFollowUpHeight()
           handleChatActivity(false, true)
         }, 50)
         return () => clearTimeout(timer)

@@ -43,7 +43,7 @@ export const DOG_ANIM_ALIASES = {
   curious: { anim: 'headtilt' },
   lookaround: { anim: 'headtilt' },
   headtilt: { anim: 'headtilt' },
-  annoyed: { anim: 'idle' },
+  annoyed: { anim: 'hungry' },
   toyplay: { anim: 'playbow' },
   play: { anim: 'playbow' },
   playbow: { anim: 'playbow' },
